@@ -44,3 +44,11 @@ Patient* Doctor::advanceTreatment() {
     ++patientsSeen_;
     return done;
 }
+
+Patient* Doctor::stopTreatment() {
+    Patient* p = patient_;
+    patient_ = nullptr;
+    ticksRemaining_ = 0;
+    if (p) ++handoffs_;
+    return p;
+}

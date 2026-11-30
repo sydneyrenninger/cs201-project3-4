@@ -4,6 +4,7 @@
 // (name, age) pair, so (name, age, date of birth) identifies one person.
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <utility>
 
@@ -15,6 +16,7 @@ public:
     const std::string& name() const { return name_; }
     int age() const { return age_; }
     const std::string& dob() const { return dob_; }   // ISO "YYYY-MM-DD"
+    const std::string& folded() const { return folded_; }   // lower-case name (used by == and the hash)
 
     // Ordered by name (case-insensitive), then age, then date of birth.
     // ISO dates sort correctly as plain strings.
@@ -34,6 +36,13 @@ private:
     std::string folded_;   // lower-case name, used for comparisons
     int age_ = 0;
     std::string dob_;
+};
+
+// Hash for the history hash table. It hashes exactly the fields that
+// operator== compares (lower-case name, age, date of birth), so two keys that
+// are equal always land in the same bucket. FNV-1a, 64-bit.
+struct PersonKeyHash {
+    std::size_t operator()(const PersonKey& key) const;
 };
 
 // Helpers shared by the loader and the lookup box.

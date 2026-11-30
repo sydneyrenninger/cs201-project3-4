@@ -1,6 +1,9 @@
 // Doctor.h
 // A doctor with a skill level (1-10) and a daily shift. Higher skill means a
-// shorter treatment time. Doctors only start new patients while on shift.
+// shorter treatment time. In Project 4 the ShiftScheduler decides when a
+// doctor is on duty: only on-duty doctors are in the doctor B-Tree and in the
+// pool of available doctors. When a shift ends mid-treatment, the patient is
+// handed back to triage (stopTreatment).
 #pragma once
 
 #include <string>
@@ -22,7 +25,12 @@ public:
     int shiftStart() const { return shiftStart_; }
     int shiftEnd() const { return shiftEnd_; }
     std::string shiftString() const;   // "07:00-19:00"
-    bool isOnShift(int minuteOfDay) const;
+    bool isOnShift(int minuteOfDay) const;   // by the clock alone
+    bool worksAllDay() const { return shiftStart_ == shiftEnd_; }
+
+    // Set by the ShiftScheduler when the shift starts / ends.
+    bool onDuty() const { return onDuty_; }
+    void setOnDuty(bool on) { onDuty_ = on; }
 
     bool isBusy() const { return patient_ != nullptr; }
     Patient* currentPatient() const { return patient_; }
@@ -37,6 +45,10 @@ public:
     // Advances the current treatment by one tick. Returns the patient when
     // the treatment finishes (the doctor is then free), otherwise nullptr.
     Patient* advanceTreatment();
+    // Ends the current treatment early (shift over). Returns the patient, who
+    // has not been discharged and must go back to triage.
+    Patient* stopTreatment();
+    int handoffs() const { return handoffs_; }
 
 private:
     int skill_;
@@ -46,4 +58,6 @@ private:
     Patient* patient_ = nullptr;
     int ticksRemaining_ = 0;
     int patientsSeen_ = 0;
+    int handoffs_ = 0;
+    bool onDuty_ = false;
 };

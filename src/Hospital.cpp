@@ -6,6 +6,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_set>
 
 #include "DataLoader.h"
@@ -19,38 +20,57 @@ std::string describe(const Patient& p) {
 
 std::string doctorName(const Doctor& d) { return "Dr. " + d.name(); }
 
+std::string plural(std::size_t n, const std::string& word) {
+    return std::to_string(n) + " " + word + (n == 1 ? "" : "s");
+}
+
 }  // namespace
 
 Hospital::Hospital(std::vector<std::unique_ptr<Doctor>> doctors, std::vector<std::unique_ptr<Patient>> patients,
-                   int startTick)
+                   int startTick, std::vector<HistoryRecord> history)
     : doctors_(std::move(doctors)), patients_(std::move(patients)), tick_(startTick) {
-    // Doctors are staff, so they go into their B-Tree right away.
-    for (const auto& d : doctors_) {
-        if (!doctorTree_.insert(d->key(), d.get()))
-            throw std::runtime_error("duplicate doctor: " + d->key().toString());
-    }
+    // Doctor keys must be unique (doctors go into the B-Tree as shifts start).
+    std::set<PersonKey> doctorKeys;
+    for (const auto& d : doctors_)
+        if (!doctorKeys.insert(d->key()).second) throw std::runtime_error("duplicate doctor: " + d->key().toString());
 
-    // Patients enter the patient B-Tree when they arrive, but the keys must
-    // still be unique across the whole dataset.
-    std::set<PersonKey> seen;
-    for (const auto& p : patients_) {
-        if (!seen.insert(p->key()).second) throw std::runtime_error("duplicate patient: " + p->key().toString());
-    }
+    // A person may visit more than once (a returning patient), but not twice
+    // at the same moment.
+    std::set<std::pair<PersonKey, int>> visits;
+    for (const auto& p : patients_)
+        if (!visits.insert({p->key(), p->arrivalTick()}).second)
+            throw std::runtime_error("patient listed twice at the same time: " + p->key().toString());
     std::stable_sort(patients_.begin(), patients_.end(),
                      [](const std::unique_ptr<Patient>& a, const std::unique_ptr<Patient>& b) {
                          return a->arrivalTick() < b->arrivalTick();
                      });
 
-    logEvent("Simulation started. " + std::to_string(doctors_.size()) + " doctors on staff, " +
-             std::to_string(patients_.size()) + " patients expected.");
+    // Earlier visits go onto each patient's stack oldest first, so the newest
+    // ends up on top.
+    std::stable_sort(history.begin(), history.end(), [](const HistoryRecord& a, const HistoryRecord& b) {
+        return std::tie(a.visit.date, a.visit.time) < std::tie(b.visit.date, b.visit.time);
+    });
+    for (HistoryRecord& r : history) {
+        history_.getOrInsert(r.key).push(std::move(r.visit));
+        ++visitCount_;
+    }
+
+    logEvent("Simulation started. " + plural(doctors_.size(), "doctor") + " on staff, " +
+             plural(patients_.size(), "patient visit") + " expected, " + plural(history_.size(), "patient") +
+             " with earlier history.");
+    for (Doctor* d : scheduler_.begin(doctors_, tick_)) goOnDuty(d);
     admitArrivals();
-    checkCriticalPatients();
+    updateWaitingPatients();
     assignDoctors();
 }
 
-std::unique_ptr<Hospital> Hospital::fromFiles(const std::string& doctorsCsv, const std::string& patientsCsv) {
-    return std::unique_ptr<Hospital>(
-        new Hospital(dataloader::loadDoctors(doctorsCsv), dataloader::loadPatients(patientsCsv)));
+std::unique_ptr<Hospital> Hospital::fromFiles(const std::string& doctorsCsv, const std::string& patientsCsv,
+                                              const std::string& historyCsv) {
+    std::vector<HistoryRecord> history;
+    if (!historyCsv.empty()) history = dataloader::loadHistory(historyCsv);
+    return std::unique_ptr<Hospital>(new Hospital(dataloader::loadDoctors(doctorsCsv),
+                                                  dataloader::loadPatients(patientsCsv), kDefaultStartTick,
+                                                  std::move(history)));
 }
 
 // ---------------------------------------------------------------------------
@@ -60,9 +80,9 @@ std::unique_ptr<Hospital> Hospital::fromFiles(const std::string& doctorsCsv, con
 void Hospital::step() {
     ++tick_;
     finishTreatments();
-    logShiftChanges();
+    changeShifts();
     admitArrivals();
-    checkCriticalPatients();
+    updateWaitingPatients();
     assignDoctors();
 }
 
@@ -71,144 +91,202 @@ void Hospital::advance(int ticks) {
 }
 
 bool Hospital::finished() const {
-    if (nextArrival_ < patients_.size()) return false;
+    if (nextArrival_ < patients_.size() || !heldBack_.empty()) return false;
     for (const auto& p : patients_)
         if (p->status() != PatientStatus::Discharged) return false;
     return true;
 }
 
+// Step 1: treatments progress; finished patients leave the active B-Tree and
+// their visit goes onto their history stack.
 void Hospital::finishTreatments() {
-    for (const auto& d : doctors_) {
-        if (Patient* done = d->advanceTreatment()) {
-            done->discharge(tick_);
-            logEvent(doctorName(*d) + " discharged " + done->name() + " after " +
-                     simtime::formatDuration(tick_ - done->treatmentStartTick()) + " of care.");
-        }
+    for (const auto& owned : doctors_) {
+        Doctor* d = owned.get();
+        Patient* done = d->advanceTreatment();
+        if (!done) continue;
+        done->discharge(tick_);
+        patientTree_.remove(done->key());
+        recordVisit(*done, *d);
+        const VisitStack* stack = history_.find(done->key());
+        logEvent(doctorName(*d) + " discharged " + done->name() + " after " +
+                 simtime::formatDuration(tick_ - done->treatmentStartTick()) +
+                 " of care. Deleted from the patient B-Tree; visit pushed onto their history (" +
+                 plural(stack ? stack->size() : 0, "visit") + ").");
+        if (d->onDuty()) available_.push(d);
     }
 }
 
-void Hospital::logShiftChanges() {
-    const int now = simtime::minuteOfDay(tick_);
-    const int before = simtime::minuteOfDay(tick_ - 1);
-    for (const auto& d : doctors_) {
-        bool wasOn = d->isOnShift(before);
-        bool isOn = d->isOnShift(now);
-        if (!wasOn && isOn) {
-            logEvent(doctorName(*d) + " started their shift (" + d->shiftString() + ").");
-        } else if (wasOn && !isOn) {
-            if (d->isBusy())
-                logEvent(doctorName(*d) + "'s shift ended; finishing care of " + d->currentPatient()->name() +
-                         " before leaving.");
-            else
-                logEvent(doctorName(*d) + " ended their shift.");
+void Hospital::recordVisit(const Patient& p, const Doctor& d) {
+    Visit v;
+    v.date = simtime::formatDate(tick_);
+    v.time = simtime::formatHHMM(simtime::minuteOfDay(tick_));
+    v.diagnosis = p.ailment();
+    v.doctor = d.name();
+    v.arrivalLevel = p.initialCondition();
+    v.worstLevel = p.worstCondition();
+    v.treatment = treatmentFor(v.diagnosis, v.worstLevel);
+
+    VisitStack& stack = history_.getOrInsert(p.key());
+    if (!stack.empty()) {
+        // Back within the follow-up window: a new entry is pushed on top that
+        // points at the earlier one. The earlier entry is left as it was.
+        const Visit& last = stack.peek();
+        if (simtime::parseDate(v.date) - simtime::parseDate(last.date) <= kFollowUpWindowDays) {
+            v.followUpOf = last.date;
+            ++followUps_;
         }
+    }
+    stack.push(std::move(v));
+    ++visitCount_;
+}
+
+// Step 2: shifts that end, then shifts that start.
+void Hospital::changeShifts() {
+    for (Doctor* d : scheduler_.shiftsEndingBy(tick_)) goOffDuty(d);
+    for (Doctor* d : scheduler_.shiftsStartingBy(tick_)) goOnDuty(d);
+}
+
+void Hospital::goOnDuty(Doctor* d) {
+    d->setOnDuty(true);
+    doctorTree_.insert(d->key(), d);
+    if (!d->isBusy()) available_.push(d);
+    logEvent(doctorName(*d) + " started their shift (" + (d->worksAllDay() ? "24 hours" : d->shiftString()) +
+             "). Inserted into the doctor B-Tree and the available pool.");
+}
+
+void Hospital::goOffDuty(Doctor* d) {
+    d->setOnDuty(false);
+    doctorTree_.remove(d->key());
+    // Any entry for d still in available_ is now stale and will be skipped.
+    if (Patient* p = d->stopTreatment()) {
+        p->returnToQueue(tick_);
+        pushTriage(p);
+        ++handoffs_;
+        logEvent(doctorName(*d) + "'s shift ended during " + p->name() + "'s treatment. Handed back to triage at level " +
+                 std::to_string(p->condition()) + " for the next available doctor.");
+    } else {
+        logEvent(doctorName(*d) + " ended their shift. Deleted from the doctor B-Tree.");
     }
 }
 
+// Step 3: arrivals.
 void Hospital::admitArrivals() {
     int arrivedNow = 0;
+
+    // A check-in is held back only if the same person is still in the
+    // hospital from an earlier visit (the B-Tree keys must stay unique).
+    std::vector<Patient*> stillHeld;
+    for (Patient* p : heldBack_) {
+        if (patientTree_.contains(p->key())) {
+            stillHeld.push_back(p);
+        } else {
+            admit(p);
+            ++arrivedNow;
+        }
+    }
+    heldBack_.swap(stillHeld);
+
     while (nextArrival_ < patients_.size() && patients_[nextArrival_]->arrivalTick() <= tick_) {
         Patient* p = patients_[nextArrival_++].get();
-        p->admit(tick_);
-        patientTree_.insert(p->key(), p);
-        pushTriage(p);
+        if (patientTree_.contains(p->key())) {
+            heldBack_.push_back(p);
+            logEvent(p->name() + " is back but still checked in from an earlier visit; the new visit starts when "
+                                 "that one ends.");
+            continue;
+        }
+        admit(p);
         ++arrivedNow;
-        logEvent("Arrived: " + describe(*p) + (p->isCritical() ? " - CRITICAL on arrival" : "") + ".");
     }
     if (arrivedNow > 1) logEvent(std::to_string(arrivedNow) + " patients arrived at the same time.");
 }
 
-void Hospital::checkCriticalPatients() {
-    // Only admitted patients (indices before nextArrival_) can be waiting.
-    for (std::size_t i = 0; i < nextArrival_; ++i) {
-        Patient* p = patients_[i].get();
-        if (p->status() != PatientStatus::Waiting || p->isCritical()) continue;
-        if (p->ticksWaited(tick_) >= p->criticalLimitTicks()) {
+void Hospital::admit(Patient* p) {
+    p->admit(tick_);
+    patientTree_.insert(p->key(), p);
+    pushTriage(p);
+    logEvent("Arrived: " + describe(*p) + ", " + toString(p->declineRate()) + " decline" +
+             (p->isCritical() ? " - CRITICAL on arrival" : "") + ".");
+    // Hash lookup by name + age + date of birth: have we seen them before?
+    if (const VisitStack* stack = history_.find(p->key())) {
+        if (!stack->empty()) {
+            p->markReturning();
+            ++returningPatients_;
+            logEvent("Returning patient: " + p->name() + " has " + plural(stack->size(), "earlier visit") +
+                     ". Latest: " + describeVisit(stack->peek()) + ".");
+        }
+    }
+}
+
+// Step 4: deterioration and time limits for everyone still waiting.
+void Hospital::updateWaitingPatients() {
+    // Walk the active patient B-Tree: it holds exactly the people in the hospital.
+    std::vector<Patient*> waiting;
+    patientTree_.forEach([&](const PersonKey&, Patient* p) {
+        if (p->status() == PatientStatus::Waiting) waiting.push_back(p);
+    });
+
+    for (Patient* p : waiting) {
+        if (p->isCritical()) continue;
+        if (p->hasTimeLimit() && p->ticksWaited(tick_) >= p->criticalLimitTicks()) {
             p->becomeCritical();
             pushTriage(p);   // the old entry is now stale and will be skipped
             logEvent("CRITICAL: " + p->name() + " was not seen within " +
                      simtime::formatDuration(p->criticalLimitTicks()) + " and is now level 10.");
+            continue;
+        }
+        if (p->declinesAt(tick_)) {
+            const int before = p->condition();
+            p->worsen();
+            ++deteriorations_;
+            pushTriage(p);   // new entry at the new level; the old one goes stale
+            std::string text = "Worse: " + p->name() + " (" + toString(p->declineRate()) + " decline) went from level " +
+                               std::to_string(before) + " to " + std::to_string(p->condition()) + ".";
+            if (p->isCritical()) text = "CRITICAL: " + p->name() + " got worse while waiting and is now level 10.";
+            logEvent(text);
         }
     }
 }
 
-
+// Step 5: the best available doctor takes the most urgent patient, and so on.
 void Hospital::assignDoctors() {
-    const int now = simtime::minuteOfDay(tick_);
-
-    // Priority queue: highest-skilled doctor first.
-    std::priority_queue<
-        Doctor*,
-        std::vector<Doctor*>,
-        AvailableDoctorOrder
-    > available;
-
-    // Find doctors who are currently free and on shift.
-    for (const auto& doctor : doctors_) {
-        if (!doctor->isBusy() && doctor->isOnShift(now)) {
-            available.push(doctor.get());
-        }
-    }
-
-    // Assign the highest-priority patient to the
-    // highest-skilled available doctor.
-    while (!available.empty()) {
+    while (true) {
+        Doctor* d = topAvailableDoctor();
+        if (!d) break;                     // nobody free
         Patient* p = popNextPatient();
+        if (!p) break;                     // nobody waiting (d stays in the pool)
+        available_.pop();
 
-        // Stop if no patients are waiting.
-        if (!p) break;
-
-        Doctor* d = available.top();
-        available.pop();
-
-        int ticks = d->treatmentTicksFor(*p);
-
+        const int ticks = d->treatmentTicksFor(*p);
         d->beginTreatment(p, ticks);
         p->startTreatment(d, tick_);
+        logEvent(doctorName(*d) + " (skill " + std::to_string(d->skill()) + ") is seeing " + describe(*p) +
+                 ", about " + simtime::formatDuration(ticks) + ". Waited " +
+                 simtime::formatDuration(p->ticksWaited(tick_)) + ".");
 
-        logEvent(
-            doctorName(*d) +
-            " (skill " + std::to_string(d->skill()) +
-            ") is seeing " + describe(*p) +
-            ", about " + simtime::formatDuration(ticks) +
-            ". Waited " +
-            simtime::formatDuration(p->ticksWaited(tick_)) +
-            "."
-        );
+        // Open the chart: peek at the top of the history stack.
+        if (const VisitStack* stack = history_.find(p->key()))
+            if (!stack->empty())
+                logEvent(doctorName(*d) + " opened " + p->name() + "'s chart. Last visit: " +
+                         describeVisit(stack->peek()) + ".");
     }
 }
 
-
-std::vector<const Doctor*>
-Hospital::availableDoctorsInPriorityOrder() const {
-
-    const int now = simtime::minuteOfDay(tick_);
-
-    std::priority_queue<
-        Doctor*,
-        std::vector<Doctor*>,
-        AvailableDoctorOrder
-    > available;
-
-    // Collect free doctors who are on shift.
-    for (const auto& doctor : doctors_) {
-        if (!doctor->isBusy() && doctor->isOnShift(now)) {
-            available.push(doctor.get());
-        }
-    }
-
-    std::vector<const Doctor*> result;
-
-    // Extract doctors in priority order.
-    while (!available.empty()) {
-        result.push_back(available.top());
-        available.pop();
-    }
-
-    return result;
+Doctor* Hospital::topAvailableDoctor() {
+    while (!available_.empty() && !isAvailable(available_.top())) available_.pop();   // drop stale entries
+    return available_.empty() ? nullptr : available_.top();
 }
 
-
+std::vector<const Doctor*> Hospital::availableDoctorsInPriorityOrder() const {
+    auto copy = available_;   // pop from a copy so the real pool is untouched
+    std::vector<const Doctor*> order;
+    std::unordered_set<const Doctor*> seen;
+    while (!copy.empty()) {
+        Doctor* d = copy.top();
+        copy.pop();
+        if (isAvailable(d) && seen.insert(d).second) order.push_back(d);
+    }
+    return order;
+}
 
 // ---------------------------------------------------------------------------
 // Triage priority queue
@@ -218,6 +296,9 @@ void Hospital::pushTriage(Patient* patient) {
     triage_.push(TriageEntry{patient->condition(), patient->arrivalTick(), triageCounter_++, patient});
 }
 
+// An entry is current only if the patient is still waiting at exactly the
+// level saved in the entry. Anything else (discharged, being treated, or the
+// level changed since) is stale.
 bool Hospital::isCurrent(const TriageEntry& entry) {
     return entry.patient->status() == PatientStatus::Waiting && entry.patient->condition() == entry.condition;
 }
@@ -266,14 +347,42 @@ HospitalStats Hospital::stats() const {
         }
     }
     s.averageWaitTicks = started ? static_cast<double>(totalWait) / started : 0.0;
-    const int now = simtime::minuteOfDay(tick_);
     for (const auto& d : doctors_)
-        if (d->isOnShift(now)) ++s.doctorsOnShift;
+        if (d->onDuty()) ++s.doctorsOnDuty;
+    s.deteriorations = deteriorations_;
+    s.handoffs = handoffs_;
+    s.returningPatients = returningPatients_;
+    s.followUps = followUps_;
+    s.historyPatients = history_.size();
+    s.historyVisits = visitCount_;
     return s;
+}
+
+bool Hospital::parseKey(const std::string& text, PersonKey* key, std::string* error) {
+    std::vector<std::string> parts;
+    std::stringstream ss(text);
+    std::string part;
+    while (std::getline(ss, part, ',')) parts.push_back(trim(part));
+    if (parts.size() != 3 || parts[0].empty()) {
+        if (error) *error = "Use: name, age, YYYY-MM-DD";
+        return false;
+    }
+    int age = 0;
+    try {
+        std::size_t used = 0;
+        age = std::stoi(parts[1], &used);
+        if (used != parts[1].size()) throw std::invalid_argument("age");
+    } catch (const std::exception&) {
+        if (error) *error = "Age must be a number.";
+        return false;
+    }
+    *key = PersonKey(parts[0], age, parts[2]);
+    return true;
 }
 
 LookupResult Hospital::lookup(const std::string& rawQuery) const {
     LookupResult r;
+    r.query = rawQuery;
     std::string query = trim(rawQuery);
     std::string lower = toLower(query);
     if (lower.rfind("dr.", 0) == 0) query = trim(query.substr(3));
@@ -284,48 +393,76 @@ LookupResult Hospital::lookup(const std::string& rawQuery) const {
         return r;
     }
 
-    std::vector<std::string> parts;
-    std::stringstream ss(query);
-    std::string part;
-    while (std::getline(ss, part, ',')) parts.push_back(trim(part));
-
-    if (parts.size() == 1) {
-        // Name prefix: an in-order range search over each B-Tree.
-        auto range = PersonKey::prefixRange(parts[0]);
+    if (query.find(',') == std::string::npos) {
+        // Name prefix: an in-order range search over each B-Tree...
+        auto range = PersonKey::prefixRange(query);
         patientTree_.rangeSearch(range.first, range.second,
                                  [&](const PersonKey&, Patient* p) { r.patients.push_back(p); });
         doctorTree_.rangeSearch(range.first, range.second,
                                 [&](const PersonKey&, Doctor* d) { r.doctors.push_back(d); });
+        // ...and, since a hash table has no order, a scan of every history key.
+        // (Fine for a few hundred patients; the exact form below is O(1).)
+        const std::string prefix = toLower(query);
+        history_.forEach([&](const PersonKey& k, const VisitStack& visits) {
+            if (k.folded().compare(0, prefix.size(), prefix) == 0) r.histories.push_back({k, &visits});
+        });
+        std::sort(r.histories.begin(), r.histories.end(),
+                  [](const HistoryMatch& a, const HistoryMatch& b) { return a.key < b.key; });
         r.ok = true;
-        r.message = std::to_string(r.patients.size() + r.doctors.size()) + " match(es) for names starting with \"" +
-                    parts[0] + "\"";
+        r.message = std::to_string(r.patients.size() + r.doctors.size()) + " in the hospital, " +
+                    std::to_string(r.histories.size()) + " with history, for \"" + query + "\"";
         return r;
     }
 
-    if (parts.size() != 3) {
-        r.message = "Use: name   or   name, age, YYYY-MM-DD";
-        return r;
-    }
+    PersonKey key;
+    if (!parseKey(query, &key, &r.message)) return r;
 
-    int age = 0;
-    try {
-        std::size_t used = 0;
-        age = std::stoi(parts[1], &used);
-        if (used != parts[1].size()) throw std::invalid_argument("age");
-    } catch (const std::exception&) {
-        r.message = "Age must be a number.";
-        return r;
-    }
-
-    // Exact key: a normal B-Tree search in each tree.
-    PersonKey key(parts[0], age, parts[2]);
+    // Exact key: a normal search in each B-Tree, and one hash lookup.
     r.exact = true;
     r.ok = true;
     if (Patient* const* p = patientTree_.search(key, &r.patientNodesVisited)) r.patients.push_back(*p);
     if (Doctor* const* d = doctorTree_.search(key, &r.doctorNodesVisited)) r.doctors.push_back(*d);
-    r.message = (r.patients.empty() && r.doctors.empty()) ? "Not found: " + key.toString()
-                                                          : "Found " + key.toString();
+    if (const VisitStack* visits = history_.find(key, &r.historyKeysCompared)) r.histories.push_back({key, visits});
+    if (r.patients.empty() && r.doctors.empty() && r.histories.empty())
+        r.message = "Not found: " + key.toString();
+    else if (r.patients.empty() && r.doctors.empty())
+        r.message = "Not in the hospital now; history found.";
+    else
+        r.message = "Found " + key.toString();
     return r;
+}
+
+bool Hospital::addFollowUp(const std::string& keyText, const std::string& note, std::string* message) {
+    PersonKey key;
+    std::string error;
+    if (!parseKey(keyText, &key, &error)) {
+        if (message) *message = error;
+        return false;
+    }
+    if (trim(note).empty()) {
+        if (message) *message = "The follow-up note is empty.";
+        return false;
+    }
+    VisitStack* stack = history_.find(key);
+    if (!stack || stack->empty()) {
+        if (message) *message = "No history for " + key.toString();
+        return false;
+    }
+    const Visit& last = stack->peek();
+    Visit v;
+    v.date = simtime::formatDate(tick_);
+    v.time = simtime::formatHHMM(simtime::minuteOfDay(tick_));
+    v.diagnosis = last.diagnosis;
+    v.treatment = trim(note);
+    v.doctor = last.doctor;
+    v.followUpOf = last.date;
+    stack->push(std::move(v));   // new entry on top; the old one is not edited
+    ++visitCount_;
+    ++followUps_;
+    logEvent("Follow-up added for " + key.toString() + ": " + trim(note) + " (now " +
+             plural(stack->size(), "visit") + ").");
+    if (message) *message = "Follow-up pushed onto " + key.toString() + "'s history.";
+    return true;
 }
 
 void Hospital::logEvent(const std::string& text) {

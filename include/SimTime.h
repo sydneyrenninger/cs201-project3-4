@@ -23,6 +23,18 @@ inline int minutesToTicks(int minutes) {
     return t < 1 ? 1 : t;
 }
 
+// Day 1 of the simulation is this calendar date. Visit records store real
+// dates so they line up with the visits loaded from data/history.csv.
+constexpr int kStartYear = 2026;
+constexpr int kStartMonth = 11;
+constexpr int kStartDay = 16;
+
+// Days since 1970-01-01 for a calendar date (proleptic Gregorian).
+int daysFromCivil(int year, int month, int day);
+// "2026-11-16" -> day number (see daysFromCivil); throws on bad input.
+int parseDate(const std::string& isoDate);
+std::string formatDate(int tick);          // tick -> "2026-11-16"
+
 std::string formatHHMM(int minuteOfDay);   // 375 -> "06:15"
 std::string formatClock(int tick);         // "Day 1 06:15"
 std::string formatDuration(int ticks);     // 5 -> "1h 15m"

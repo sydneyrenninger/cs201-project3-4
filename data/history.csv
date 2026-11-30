@@ -1,0 +1,19 @@
+# Nota Hospital visit history from before the simulation (made up for this project).
+# These visits are pushed onto each patient's stack in the history hash table
+# before Day 1 (2026-11-16) starts, oldest first, so the newest is on top.
+# The key is name + age + date of birth, exactly as in patients.csv.
+# time may be left empty; doctor is optional.
+name,age,dob,date,time,diagnosis,treatment,doctor
+Robert Chen,67,1959-04-22,2026-08-14,10:30,Chest pain,ECG and stress test; started on beta blocker,Maya Patel
+Robert Chen,67,1959-04-22,2026-10-02,15:00,High blood pressure,Blood pressure medication increased,Grace Okafor
+Fatima Khan,63,1963-11-09,2026-11-02,21:15,Shortness of breath,Oxygen; antibiotics for chest infection,Omar Haddad
+Ruth Cohen,88,1938-02-27,2026-03-11,,Pneumonia,Chest X-ray; IV antibiotics; admitted 3 days,Grace Okafor
+Ruth Cohen,88,1938-02-27,2026-07-19,09:40,Fall injury,X-ray; wrist splint,Luis Romero
+Maria Garcia,28,1997-12-12,2026-09-05,19:20,Asthma attack,Nebulizer; inhaler prescribed,Ethan Brooks
+Henry Adams,48,1978-01-12,2026-06-30,,Chest pain,Angiogram; stent placed
+Emily Davis,9,2017-01-19,2026-02-14,11:00,Ear infection,Antibiotics prescribed,Hannah Weiss
+Peter Novak,62,1964-09-01,2026-11-09,08:10,Diabetic emergency,Insulin dose adjusted,Maya Patel
+Sam Lee,52,1974-06-10,2026-08-01,,Bee sting,Antihistamine; EpiPen prescribed
+Wendy Moore,41,1985-01-28,2026-10-30,16:45,Pink eye,Antibiotic eye drops,Daniel Kim
+Arthur Bell,74,1952-05-03,2026-06-12,,Hip replacement check,Physio referral
+Arthur Bell,74,1952-05-03,2026-09-28,14:20,Fall injury,X-ray; no fracture; walker recommended,Sofia Alvarez

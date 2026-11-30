@@ -1,7 +1,9 @@
-# UML Class Diagram
+# UML Class Diagram (Project 4)
 
-GitHub renders the diagram below automatically. (`+` public, `-` private, `#` protected.)
+GitHub renders the diagram below automatically. (`+` public, `-` private, `$` static.)
 A picture of the same diagram, for viewers that do not render Mermaid, is in [docs/UML.png](docs/UML.png) and [docs/UML.pdf](docs/UML.pdf).
+
+Classes and members that are new in Project 4 are marked **(P4)** in the notes under the diagram.
 
 ```mermaid
 classDiagram
@@ -12,19 +14,22 @@ classDiagram
         -string folded_
         -int age_
         -string dob_
-        +PersonKey(name, age, dob)
         +name() string
         +age() int
         +dob() string
+        +folded() string
         +operator<(other) bool
         +operator==(other) bool
         +toString() string
         +prefixRange(prefix)$ pair~PersonKey,PersonKey~
     }
 
+    class PersonKeyHash {
+        +operator()(key) size_t
+    }
+
     class Person {
         -PersonKey key_
-        +Person(name, age, dob)
         +key() PersonKey
         +name() string
         +age() int
@@ -32,27 +37,37 @@ classDiagram
     }
 
     class Patient {
-        +kHealthy$ int = 0
-        +kCritical$ int = 10
+        +kSlowDeclineTicks$ int = 4
         -int condition_
         -int initialCondition_
+        -int worstCondition_
         -string ailment_
-        -int arrivalTick_
         -int criticalLimitTicks_
+        -DeclineRate rate_
         -PatientStatus status_
-        -bool wentCritical_
-        -Doctor* doctor_
-        -int admitTick_
-        -int treatmentStartTick_
-        -int dischargeTick_
-        +condition() int
-        +isCritical() bool
+        -bool returning_
+        -int timesWorsened_
+        -int handoffs_
+        -int waitStartTick_
+        -int waitedBefore_
+        +declineRate() DeclineRate
+        +hasTimeLimit() bool
         +ticksWaited(now) int
         +ticksUntilCritical(now) int
+        +declinesAt(now) bool
         +admit(tick)
+        +worsen() bool
         +becomeCritical()
         +startTreatment(doctor, tick)
+        +returnToQueue(tick)
         +discharge(tick)
+    }
+
+    class DeclineRate {
+        <<enumeration>>
+        Stable
+        Slow
+        Fast
     }
 
     class PatientStatus {
@@ -67,30 +82,38 @@ classDiagram
         -int skill_
         -int shiftStart_
         -int shiftEnd_
+        -bool onDuty_
         -Patient* patient_
         -int ticksRemaining_
-        -int patientsSeen_
+        -int handoffs_
         +skill() int
-        +shiftString() string
         +isOnShift(minuteOfDay) bool
-        +isBusy() bool
+        +worksAllDay() bool
+        +onDuty() bool
+        +setOnDuty(on)
         +treatmentTicksFor(patient) int
         +beginTreatment(patient, ticks)
         +advanceTreatment() Patient*
+        +stopTreatment() Patient*
     }
 
     class BTree~Key, Value, T~ {
         -unique_ptr~Node~ root_
         -size_t size_
+        -DeleteStats stats_
         +insert(key, value) bool
         +search(key, nodesVisited) Value*
+        +remove(key) bool
         +rangeSearch(lo, hi, fn)
         +forEach(fn)
         +forEachNodeByLevel(fn)
-        +size() size_t
+        +deleteStats() DeleteStats
         +height() int
-        +nodeCount() size_t
         +validate(why) bool
+        -removeFrom(x, key)
+        -merge(x, i)
+        -borrowFromLeft(x, i)
+        -borrowFromRight(x, i)
         -splitChild(x, i)$
         -insertNonFull(node, entry)$
     }
@@ -99,7 +122,71 @@ classDiagram
         +bool leaf
         +vector~Entry~ entries
         +vector~unique_ptr~Node~~ children
-        +full() bool
+    }
+
+    class DeleteStats {
+        +size_t deletes
+        +size_t fromLeaf
+        +size_t fromInternal
+        +size_t borrows
+        +size_t merges
+        +size_t rootShrinks
+    }
+
+    class HashTable~Key, Value, Hash~ {
+        +kMaxLoadFactor$ double = 0.75
+        -vector~vector~Slot~~ buckets_
+        -size_t size_
+        +find(key, compared) Value*
+        +insert(key, value) bool
+        +getOrInsert(key) Value&
+        +erase(key) bool
+        +forEach(fn)
+        +loadFactor() double
+        +longestChain() size_t
+        -rehash(newCount)
+    }
+
+    class Stack~T~ {
+        -vector~T~ items_
+        +push(item)
+        +pop()
+        +peek() T
+        +fromTop(i) T
+        +size() size_t
+    }
+
+    class Visit {
+        +string date
+        +string time
+        +string diagnosis
+        +string treatment
+        +string doctor
+        +int arrivalLevel
+        +int worstLevel
+        +string followUpOf
+    }
+
+    class HistoryRecord {
+        +PersonKey key
+        +Visit visit
+    }
+
+    class ShiftScheduler {
+        -queue~ShiftEvent~ starts_
+        -priority_queue~ShiftEvent~ ends_
+        +begin(doctors, startTick) vector~Doctor*~
+        +shiftsEndingBy(tick) vector~Doctor*~
+        +shiftsStartingBy(tick) vector~Doctor*~
+        +upcomingStarts() vector~ShiftEvent~
+        +upcomingEnds() vector~ShiftEvent~
+        +nextStartFor(doctor) int
+        +shiftLengthTicks(doctor)$ int
+    }
+
+    class ShiftEvent {
+        +int tick
+        +Doctor* doctor
     }
 
     class TriageEntry {
@@ -113,108 +200,142 @@ classDiagram
         +operator()(a, b) bool
     }
 
-    class Hospital {
-        +kBTreeDegree$ int = 3
-        -vector~unique_ptr~Doctor~~ doctors_
-        -vector~unique_ptr~Patient~~ patients_
-        -size_t nextArrival_
-        -BTree~PersonKey, Patient*, 3~ patientTree_
-        -BTree~PersonKey, Doctor*, 3~ doctorTree_
-        -priority_queue~TriageEntry~ triage_
-        -deque~string~ log_
-        -int tick_
-        +fromFiles(doctorsCsv, patientsCsv)$ unique_ptr~Hospital~
-        +step()
-        +advance(ticks)
-        +finished() bool
-        +waitingInPriorityOrder() vector~const Patient*~
-        +availableDoctorsInPriorityOrder() vector~const Doctor*~
-        +stats() HospitalStats
-        +lookup(query) LookupResult
-        -finishTreatments()
-        -logShiftChanges()
-        -admitArrivals()
-        -checkCriticalPatients()
-        -assignDoctors()
-        -popNextPatient() Patient*
-    }
-
     class AvailableDoctorOrder {
         +operator()(a, b) bool
     }
 
+    class Hospital {
+        +kBTreeDegree$ int = 3
+        -vector~unique_ptr~Doctor~~ doctors_
+        -vector~unique_ptr~Patient~~ patients_
+        -vector~Patient*~ heldBack_
+        -BTree~PersonKey, Patient*, 3~ patientTree_
+        -BTree~PersonKey, Doctor*, 3~ doctorTree_
+        -priority_queue~TriageEntry~ triage_
+        -priority_queue~Doctor*~ available_
+        -ShiftScheduler scheduler_
+        -HashTable~PersonKey, Stack~Visit~~ history_
+        -deque~string~ log_
+        -int tick_
+        +fromFiles(doctors, patients, history)$ unique_ptr~Hospital~
+        +step()
+        +advance(ticks)
+        +finished() bool
+        +waitingInPriorityOrder() vector~Patient*~
+        +availableDoctorsInPriorityOrder() vector~Doctor*~
+        +stats() HospitalStats
+        +lookup(query) LookupResult
+        +addFollowUp(key, note, message) bool
+        -finishTreatments()
+        -changeShifts()
+        -admitArrivals()
+        -updateWaitingPatients()
+        -assignDoctors()
+        -goOnDuty(doctor)
+        -goOffDuty(doctor)
+        -recordVisit(patient, doctor)
+        -popNextPatient() Patient*
+        -topAvailableDoctor() Doctor*
+    }
+
     class HospitalStats {
-        +int notYetArrived
         +int waiting
         +int inTreatment
         +int discharged
         +int wentCritical
-        +int doctorsOnShift
+        +int doctorsOnDuty
         +double averageWaitTicks
+        +int deteriorations
+        +int handoffs
+        +int returningPatients
+        +int followUps
+        +size_t historyPatients
+        +size_t historyVisits
     }
 
     class LookupResult {
-        +bool ok
         +bool exact
         +string message
-        +vector~const Patient*~ patients
-        +vector~const Doctor*~ doctors
+        +vector~Patient*~ patients
+        +vector~Doctor*~ doctors
+        +vector~HistoryMatch~ histories
         +int patientNodesVisited
-        +int doctorNodesVisited
+        +int historyKeysCompared
+    }
+
+    class HistoryMatch {
+        +PersonKey key
+        +Stack~Visit~* visits
     }
 
     class HospitalGui {
         -Hospital& hospital_
         -sf::RenderWindow window_
-        -sf::Font font_
         -Tab tab_
-        -bool autoPlay_
-        -string query_
         -LookupResult lookup_
-        +HospitalGui(hospital)
         +run() int
-        -handleKey(key)
-        -handleText(unicode)
-        -handleClick(x, y)
-        -draw()
         -drawWaiting()
         -drawDoctors()
         -drawLog()
         -drawLookup(area)
+        -drawHistoryCard(match, x, y, w)
         -drawTreeView(area)
+        -drawShifts(area)
+        -beginClip(box)
+        -endClip()
     }
 
     class dataloader {
         <<namespace>>
         +loadDoctors(path)$ vector~unique_ptr~Doctor~~
         +loadPatients(path)$ vector~unique_ptr~Patient~~
+        +loadHistory(path)$ vector~HistoryRecord~
+        +defaultDeclineRate(limit)$ DeclineRate
     }
 
     class simtime {
         <<namespace>>
         +kMinutesPerTick$ int = 15
         +formatClock(tick)$ string
-        +formatDuration(ticks)$ string
-        +parseHHMM(text)$ int
+        +formatDate(tick)$ string
+        +parseDate(text)$ int
     }
 
     Person *-- PersonKey
     Person <|-- Patient
     Person <|-- Doctor
     Patient --> PatientStatus
+    Patient --> DeclineRate
     Patient --> Doctor : treated by
     Doctor --> Patient : treating
     BTree *-- Node
+    BTree *-- DeleteStats
+    HashTable ..> PersonKeyHash : hashes with
+    HashTable *-- "many" Stack : one per patient
+    Stack *-- "many" Visit
+    HistoryRecord *-- Visit
+    ShiftScheduler *-- "many" ShiftEvent
+    ShiftEvent --> Doctor
     Hospital *-- "many" Patient : owns
     Hospital *-- "many" Doctor : owns
     Hospital *-- "2" BTree : patientTree_, doctorTree_
-    Hospital *-- TriageEntry : priority_queue
+    Hospital *-- HashTable : history_
+    Hospital *-- ShiftScheduler : scheduler_
+    Hospital *-- TriageEntry : triage_
     TriageOrder ..> TriageEntry : compares
-    Hospital ..> AvailableDoctorOrder : doctor priority_queue
     AvailableDoctorOrder ..> Doctor : compares skill
     Hospital ..> HospitalStats : creates
     Hospital ..> LookupResult : creates
+    LookupResult *-- HistoryMatch
     Hospital ..> dataloader : uses
     Hospital ..> simtime : uses
+    dataloader ..> HistoryRecord : creates
     HospitalGui --> Hospital : displays / drives
 ```
+
+**New in Project 4:** `BTree::remove` and its helpers (`removeFrom`, `merge`, `borrowFromLeft`,
+`borrowFromRight`) and `DeleteStats`; `HashTable`, `Stack`, `Visit`, `HistoryRecord`,
+`HistoryMatch`, `PersonKeyHash`; `ShiftScheduler` and `ShiftEvent`; `DeclineRate` and the
+deterioration members of `Patient`; `onDuty`/`stopTreatment` in `Doctor`; the persistent
+`available_` pool, `history_` and `scheduler_` in `Hospital`; the history cards and Shifts
+tab in `HospitalGui`.

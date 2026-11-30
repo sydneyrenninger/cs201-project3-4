@@ -1,14 +1,20 @@
 // Gui.h
 // SFML front end for the hospital simulation. The window shows:
 //   - a header with the clock, statistics and time-control buttons
-//   - the waiting room in priority order, color coded green (0) to red (10)
-//   - every doctor with their skill, shift and current patient
+//   - the waiting room in priority order, color coded green (0) to red (10),
+//     with each patient's decline rate and how far they have got worse
+//   - every doctor with their skill, shift and current patient / duty status
 //   - an event log
-//   - a right-hand panel with two tabs: a patient/doctor lookup that searches
-//     the B-Trees, and a live drawing of both B-Trees level by level
+//   - a right-hand panel with three tabs:
+//       Lookup  - type a name, or name + age + date of birth, to search the
+//                 active B-Trees and the history hash table; a patient's
+//                 visits are listed newest first (top of their stack first)
+//       B-Trees - a live drawing of both B-Trees, with insert/delete counts
+//       Shifts  - the available-doctor priority queue, the shift-end heap and
+//                 the shift-start queue
 //
 // Controls: Space/N = next tick, H = +1 hour, A = auto-play, F = search box,
-//           Up/Down = faster/slower auto-play, Tab = switch lookup/B-Tree view,
+//           Up/Down = faster/slower auto-play, Tab = next tab,
 //           mouse wheel = scroll a panel.
 // Works with SFML 2.5+ and SFML 3.x.
 #pragma once
@@ -35,7 +41,7 @@ private:
         float right() const { return x + w; }
         float bottom() const { return y + h; }
     };
-    enum class Tab { Lookup, Tree };
+    enum class Tab { Lookup, Tree, Shifts };
 
     // Input
     void handleKey(sf::Keyboard::Key key);
@@ -44,6 +50,7 @@ private:
     void handleWheel(float x, float y, float delta);
     void advance(int ticks);
     void runLookup();
+    void refreshLookup();   // re-runs the last search so it shows the current tick
 
     // Drawing
     void draw();
@@ -55,6 +62,9 @@ private:
     void drawLookup(const Box& area);
     void drawPatientCard(const Patient& p, float x, float y, float w);
     void drawDoctorCard(const Doctor& d, float x, float y, float w);
+    float historyCardHeight(const HistoryMatch& m) const;
+    void drawHistoryCard(const HistoryMatch& m, float x, float y, float w);
+    void drawShifts(const Box& area);
     void drawTreeView(const Box& area);
     float drawTreeLevels(const std::string& title, const std::vector<std::pair<int, std::vector<PersonKey>>>& nodes,
                          const Box& area, float y);
@@ -67,6 +77,10 @@ private:
     void drawTextRight(const std::string& s, float right, float y, unsigned size, sf::Color color);
     void drawTextCentered(const std::string& s, float cx, float y, unsigned size, sf::Color color);
     void drawPanel(const Box& b, const std::string& title, const std::string& note = "");
+    // Everything drawn between beginClip and endClip is cut off at the box
+    // edges (an sf::View with a matching viewport), for scrolling lists.
+    void beginClip(const Box& b);
+    void endClip();
     void drawButton(const Box& b, const std::string& label, bool active);
     bool isHighlighted(const PersonKey& key) const;
 
@@ -78,7 +92,7 @@ private:
     // Layout (fixed window size)
     Box btnStep_, btnHour_, btnAuto_;
     Box waitingBox_, doctorsBox_, logBox_, rightBox_;
-    Box tabLookup_, tabTree_, queryBox_;
+    Box tabLookup_, tabTree_, tabShifts_, queryBox_;
 
     // State
     Tab tab_ = Tab::Lookup;
@@ -96,6 +110,7 @@ private:
     int scrollWaiting_ = 0;
     int scrollDoctors_ = 0;
     int scrollLog_ = 0;
-    int scrollCards_ = 0;
+    float scrollCards_ = 0.f;
     float scrollTree_ = 0.f;
+    float scrollShifts_ = 0.f;
 };

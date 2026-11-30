@@ -1,7 +1,14 @@
 // Patient.h
 // A patient with a condition level from 0 (healthy) to 10 (critical).
-// If a waiting patient is not seen within their time limit they enter a
-// critical state (condition 10).
+//
+// Project 4 adds deterioration: while a patient waits, their condition can
+// get worse, at their own rate:
+//   Fast   - one level worse every tick (15 min) of waiting
+//   Slow   - one level worse every kSlowDeclineTicks ticks (1 hour) of waiting
+//   Stable - never gets worse while waiting
+// Fast and slow patients also still have the Project 3 time limit: anyone not
+// seen within it goes straight to critical (level 10). Stable patients have
+// no time limit.
 #pragma once
 
 #include <string>
@@ -17,51 +24,77 @@ enum class PatientStatus {
     Discharged     // treated and has left the hospital
 };
 
+enum class DeclineRate { Stable, Slow, Fast };
+
 const char* toString(PatientStatus status);
+const char* toString(DeclineRate rate);
+// "fast" / "slow" / "stable" (any case) -> rate. Throws std::invalid_argument.
+DeclineRate parseDeclineRate(const std::string& text);
 
 class Patient : public Person {
 public:
     static constexpr int kHealthy = 0;
     static constexpr int kCritical = 10;
+    static constexpr int kSlowDeclineTicks = 4;   // a slow decliner gets worse once an hour
 
-    Patient(std::string name, int age, std::string dob, int condition, std::string ailment,
-            int arrivalTick, int criticalLimitTicks);
+    Patient(std::string name, int age, std::string dob, int condition, std::string ailment, int arrivalTick,
+            int criticalLimitTicks, DeclineRate rate = DeclineRate::Slow);
 
     int condition() const { return condition_; }
     int initialCondition() const { return initialCondition_; }
+    int worstCondition() const { return worstCondition_; }   // highest level reached
     bool isCritical() const { return condition_ >= kCritical; }
-    bool wentCritical() const { return wentCritical_; }   // became critical while waiting
+    bool wentCritical() const { return wentCritical_; }   // reached level 10 while waiting
     const std::string& ailment() const { return ailment_; }
     int arrivalTick() const { return arrivalTick_; }
     int criticalLimitTicks() const { return criticalLimitTicks_; }
+    DeclineRate declineRate() const { return rate_; }
+    bool hasTimeLimit() const { return rate_ != DeclineRate::Stable; }
+    int timesWorsened() const { return timesWorsened_; }
+    int handoffs() const { return handoffs_; }   // times a doctor's shift ended mid-treatment
+    bool isReturning() const { return returning_; }   // had history from an earlier visit
 
     PatientStatus status() const { return status_; }
     Doctor* doctor() const { return doctor_; }
-    int treatmentStartTick() const { return treatmentStartTick_; }
+    int treatmentStartTick() const { return treatmentStartTick_; }   // most recent start
     int dischargeTick() const { return dischargeTick_; }
 
-    // Ticks spent waiting: up to now if still waiting, else until treatment began.
+    // Total ticks spent waiting (all waiting stretches if a handoff sent the
+    // patient back to the queue), counting up to now while still waiting.
     int ticksWaited(int now) const;
-    // Ticks left before this waiting patient becomes critical (0 if already critical).
+    // Ticks left before this waiting patient hits their time limit
+    // (0 if already critical; -1 for stable patients, who have no limit).
     int ticksUntilCritical(int now) const;
+    // True if this waiting patient gets one level worse at tick now.
+    bool declinesAt(int now) const;
 
     // State changes, driven by Hospital.
     void admit(int tick);
-    void becomeCritical();
+    void markReturning() { returning_ = true; }
+    bool worsen();          // +1 level (max 10); returns false if already critical
+    void becomeCritical();  // time limit passed: straight to level 10
     void startTreatment(Doctor* doctor, int tick);
+    void returnToQueue(int tick);   // treatment interrupted by the end of a shift
     void discharge(int tick);
 
 private:
     int condition_;
     int initialCondition_;
+    int worstCondition_;
     std::string ailment_;
     int arrivalTick_;
     int criticalLimitTicks_;
+    DeclineRate rate_;
 
     PatientStatus status_ = PatientStatus::NotArrived;
     bool wentCritical_ = false;
+    bool returning_ = false;
+    int timesWorsened_ = 0;
+    int handoffs_ = 0;
     Doctor* doctor_ = nullptr;
     int admitTick_ = -1;
+    int waitStartTick_ = -1;     // start of the current waiting stretch
+    int waitedBefore_ = 0;       // ticks waited in earlier stretches
     int treatmentStartTick_ = -1;
     int dischargeTick_ = -1;
 };

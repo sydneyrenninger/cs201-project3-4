@@ -1,8 +1,24 @@
 // BTree.h
 // A generic in-memory B-Tree (CLRS style, minimum degree t) that maps unique
-// keys to values. Project 3 only requires insert and search; we also provide
-// an in-order range search (used for name lookups), a level-order walk (used
-// by the GUI's tree view) and an invariant checker (used by the tests).
+// keys to values. Project 3 needed insert and search; Project 4 adds remove
+// (delete), which keeps the trees holding only the people who are in the
+// hospital right now. We also provide an in-order range search (used for name
+// lookups), a level-order walk (used by the GUI's tree view) and an invariant
+// checker (used by the tests).
+//
+// Delete follows CLRS chapter 18. It works top-down in one pass: before the
+// search steps into a child, it makes sure that child has at least t keys, so
+// removing a key from it can never leave it with fewer than t-1. The cases:
+//   1.  the key is in a leaf                    -> just remove it
+//   2a. the key is in an inside node, and the child before it has >= t keys
+//                                               -> replace it with its predecessor
+//   2b. same, but the child after it has >= t keys -> replace it with its successor
+//   2c. both children have t-1 keys             -> merge them around the key
+//   3a. the child to step into has t-1 keys but a sibling has >= t
+//                                               -> borrow a key through the parent
+//   3b. the child and both its siblings have t-1 keys -> merge with a sibling
+// If a merge empties the root, the merged child becomes the new root and the
+// tree gets one level shorter (the only way the height ever goes down).
 //
 // Every node except the root holds between t-1 and 2t-1 keys; an internal
 // node with k keys has exactly k+1 children; all leaves sit at the same depth.
@@ -82,6 +98,38 @@ public:
 
     bool contains(const Key& key) const { return search(key) != nullptr; }
 
+    // Removes key and its value. Returns false (and changes nothing) if the
+    // key is not in the tree.
+    bool remove(const Key& key) {
+        const Node* holder = findNode(key);
+        if (holder == nullptr) return false;
+        ++stats_.deletes;
+        if (holder->leaf) ++stats_.fromLeaf;
+        else ++stats_.fromInternal;
+        removeFrom(*root_, key);
+        --size_;
+        // Case 2c/3b can merge the root's last two children and leave the root
+        // with no keys. Its only child becomes the root: the tree shrinks.
+        if (root_->entries.empty() && !root_->leaf) {
+            std::unique_ptr<Node> onlyChild = std::move(root_->children.front());
+            root_ = std::move(onlyChild);
+            ++stats_.rootShrinks;
+        }
+        return true;
+    }
+
+    // Running totals of what remove() has had to do. The GUI shows them so you
+    // can see borrowing and merging happen as patients are discharged.
+    struct DeleteStats {
+        std::size_t deletes = 0;            // successful remove() calls
+        std::size_t fromLeaf = 0;           // the key was found in a leaf (case 1)
+        std::size_t fromInternal = 0;       // the key was found in an inside node (case 2)
+        std::size_t borrows = 0;            // case 3a (left or right sibling)
+        std::size_t merges = 0;             // cases 2c and 3b
+        std::size_t rootShrinks = 0;        // height went down by one
+    };
+    const DeleteStats& deleteStats() const { return stats_; }
+
     // Calls fn(key, value) in sorted order for every key with lo <= key <= hi.
     // Subtrees that cannot contain keys in the range are skipped.
     template <typename Fn>
@@ -148,6 +196,123 @@ private:
 
     std::unique_ptr<Node> root_;
     std::size_t size_ = 0;
+    DeleteStats stats_;
+
+    // The node that holds key, or nullptr.
+    const Node* findNode(const Key& key) const {
+        const Node* x = root_.get();
+        while (x != nullptr) {
+            std::size_t i = lowerIndex(*x, key);
+            if (i < x->entries.size() && !(key < x->entries[i].key)) return x;
+            x = x->leaf ? nullptr : x->children[i].get();
+        }
+        return nullptr;
+    }
+
+    static bool hasMinimumKeys(const Node& x) { return static_cast<int>(x.entries.size()) < T; }   // t-1 keys
+
+    // Removes key from the subtree rooted at x. x is the root or has >= t keys.
+    void removeFrom(Node& x, const Key& key) {
+        std::size_t i = lowerIndex(x, key);
+        const bool here = i < x.entries.size() && !(key < x.entries[i].key);
+
+        if (here && x.leaf) {   // case 1
+            x.entries.erase(x.entries.begin() + static_cast<std::ptrdiff_t>(i));
+            return;
+        }
+
+        if (here) {   // case 2: key is in an inside node
+            Node& before = *x.children[i];
+            Node& after = *x.children[i + 1];
+            if (!hasMinimumKeys(before)) {   // 2a: use the predecessor
+                Entry pred = maxEntry(before);
+                x.entries[i] = pred;
+                removeFrom(before, pred.key);
+            } else if (!hasMinimumKeys(after)) {   // 2b: use the successor
+                Entry succ = minEntry(after);
+                x.entries[i] = succ;
+                removeFrom(after, succ.key);
+            } else {   // 2c: merge before + key + after, then remove from the merged node
+                merge(x, i);
+                removeFrom(*x.children[i], key);
+            }
+            return;
+        }
+
+        if (x.leaf) return;   // not in the tree (remove() checks this first)
+
+        // Case 3: the key, if present, is in child i. Make sure that child
+        // has at least t keys before stepping into it.
+        if (hasMinimumKeys(*x.children[i])) {
+            const bool hasLeft = i > 0;
+            const bool hasRight = i < x.entries.size();
+            if (hasLeft && !hasMinimumKeys(*x.children[i - 1])) {
+                borrowFromLeft(x, i);           // 3a
+            } else if (hasRight && !hasMinimumKeys(*x.children[i + 1])) {
+                borrowFromRight(x, i);          // 3a
+            } else if (hasRight) {
+                merge(x, i);                    // 3b with the right sibling
+            } else {
+                merge(x, i - 1);                // 3b with the left sibling
+                --i;
+            }
+        }
+        removeFrom(*x.children[i], key);
+    }
+
+    // Largest entry in the subtree (rightmost leaf) and smallest (leftmost leaf).
+    static const Entry& maxEntry(const Node& x) {
+        const Node* n = &x;
+        while (!n->leaf) n = n->children.back().get();
+        return n->entries.back();
+    }
+    static const Entry& minEntry(const Node& x) {
+        const Node* n = &x;
+        while (!n->leaf) n = n->children.front().get();
+        return n->entries.front();
+    }
+
+    // Merges child i+1 into child i, pulling separator key i down from x
+    // between them. Both children have t-1 keys, so the result has 2t-1.
+    void merge(Node& x, std::size_t i) {
+        Node& left = *x.children[i];
+        std::unique_ptr<Node> right = std::move(x.children[i + 1]);
+        left.entries.push_back(std::move(x.entries[i]));
+        for (auto& e : right->entries) left.entries.push_back(std::move(e));
+        for (auto& c : right->children) left.children.push_back(std::move(c));
+        x.entries.erase(x.entries.begin() + static_cast<std::ptrdiff_t>(i));
+        x.children.erase(x.children.begin() + static_cast<std::ptrdiff_t>(i) + 1);
+        ++stats_.merges;
+    }
+
+    // Child i gets the separator from x; x gets the left sibling's last key
+    // (and child i gets the left sibling's last child, if any).
+    void borrowFromLeft(Node& x, std::size_t i) {
+        Node& child = *x.children[i];
+        Node& sib = *x.children[i - 1];
+        child.entries.insert(child.entries.begin(), std::move(x.entries[i - 1]));
+        x.entries[i - 1] = std::move(sib.entries.back());
+        sib.entries.pop_back();
+        if (!child.leaf) {
+            child.children.insert(child.children.begin(), std::move(sib.children.back()));
+            sib.children.pop_back();
+        }
+        ++stats_.borrows;
+    }
+
+    // Mirror image of borrowFromLeft, using the right sibling's first key.
+    void borrowFromRight(Node& x, std::size_t i) {
+        Node& child = *x.children[i];
+        Node& sib = *x.children[i + 1];
+        child.entries.push_back(std::move(x.entries[i]));
+        x.entries[i] = std::move(sib.entries.front());
+        sib.entries.erase(sib.entries.begin());
+        if (!child.leaf) {
+            child.children.push_back(std::move(sib.children.front()));
+            sib.children.erase(sib.children.begin());
+        }
+        ++stats_.borrows;
+    }
 
     // Index of the first entry whose key is >= key (binary search in a node).
     static std::size_t lowerIndex(const Node& x, const Key& key) {

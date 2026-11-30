@@ -115,6 +115,14 @@ bool loadFont(sf::Font& font, const std::string& path) {
 #endif
 }
 
+sf::FloatRect makeFloatRect(float x, float y, float w, float h) {
+#if HOSPITAL_SFML3
+    return sf::FloatRect(sf::Vector2f(x, y), sf::Vector2f(w, h));
+#else
+    return sf::FloatRect(x, y, w, h);
+#endif
+}
+
 float boundsRight(const sf::FloatRect& r) {
 #if HOSPITAL_SFML3
     return r.position.x + r.size.x;
@@ -149,6 +157,16 @@ const sf::Color kButtonHover(68, 74, 90);
 const sf::Color kInput(28, 30, 38);
 const sf::Color kCriticalRow(78, 36, 42);
 const sf::Color kDark(22, 22, 26);
+const sf::Color kHistory(186, 140, 245);   // history / chart events (purple)
+
+sf::Color declineColor(DeclineRate r) {
+    switch (r) {
+        case DeclineRate::Fast: return kBad;
+        case DeclineRate::Slow: return kWarn;
+        case DeclineRate::Stable: return kGood;
+    }
+    return kMuted;
+}
 
 // Condition 0 is green, 5 amber, 10 red.
 sf::Color conditionColor(int level) {
@@ -219,8 +237,9 @@ HospitalGui::HospitalGui(Hospital& hospital)
     logBox_ = {12, 464, 792, H - 464 - 12};
     rightBox_ = {816, 72, W - 816 - 12, H - 72 - 12};
 
-    tabLookup_ = {rightBox_.x + 12, rightBox_.y + 10, 120, 28};
-    tabTree_ = {tabLookup_.right() + 8, rightBox_.y + 10, 120, 28};
+    tabLookup_ = {rightBox_.x + 12, rightBox_.y + 10, 110, 28};
+    tabTree_ = {tabLookup_.right() + 8, rightBox_.y + 10, 110, 28};
+    tabShifts_ = {tabTree_.right() + 8, rightBox_.y + 10, 110, 28};
     queryBox_ = {rightBox_.x + 12, rightBox_.y + 50, rightBox_.w - 24, 34};
 }
 
@@ -258,12 +277,14 @@ void HospitalGui::advance(int ticks) {
     hospital_.advance(ticks);
     scrollLog_ = 0;   // jump back to the newest events
     if (hospital_.finished()) autoPlay_ = false;
+    refreshLookup();   // the old result points at last tick's state
 }
 
 void HospitalGui::handleKey(sf::Keyboard::Key key) {
     using K = sf::Keyboard::Key;
     if (key == K::Tab) {
-        tab_ = (tab_ == Tab::Lookup) ? Tab::Tree : Tab::Lookup;
+        tab_ = (tab_ == Tab::Lookup) ? Tab::Tree : (tab_ == Tab::Tree ? Tab::Shifts : Tab::Lookup);
+        queryFocused_ = false;
         return;
     }
     if (queryFocused_) {   // typing is handled in handleText
@@ -309,6 +330,7 @@ void HospitalGui::handleClick(float x, float y) {
         autoClock_.restart();
     } else if (tabLookup_.contains(x, y)) tab_ = Tab::Lookup;
     else if (tabTree_.contains(x, y)) tab_ = Tab::Tree;
+    else if (tabShifts_.contains(x, y)) tab_ = Tab::Shifts;
     else if (tab_ == Tab::Lookup && queryBox_.contains(x, y)) queryFocused_ = true;
 }
 
@@ -318,15 +340,20 @@ void HospitalGui::handleWheel(float x, float y, float delta) {
     else if (doctorsBox_.contains(x, y)) scrollDoctors_ += rows;
     else if (logBox_.contains(x, y)) scrollLog_ += rows * 3;
     else if (rightBox_.contains(x, y)) {
-        if (tab_ == Tab::Lookup) scrollCards_ += rows;
-        else scrollTree_ = std::max(0.f, scrollTree_ + rows * 40.f);
+        if (tab_ == Tab::Lookup) scrollCards_ = std::max(0.f, scrollCards_ + rows * 40.f);
+        else if (tab_ == Tab::Tree) scrollTree_ = std::max(0.f, scrollTree_ + rows * 40.f);
+        else scrollShifts_ = std::max(0.f, scrollShifts_ + rows * 40.f);
     }
 }
 
 void HospitalGui::runLookup() {
     lookup_ = hospital_.lookup(query_);
     hasLookup_ = true;
-    scrollCards_ = 0;
+    scrollCards_ = 0.f;
+}
+
+void HospitalGui::refreshLookup() {
+    if (hasLookup_) lookup_ = hospital_.lookup(lookup_.query);
 }
 
 // ---------------------------------------------------------------------------
@@ -388,6 +415,15 @@ void HospitalGui::drawPanel(const Box& b, const std::string& title, const std::s
     if (!note.empty()) drawTextRight(note, b.right() - 12, b.y + 11, 12, kMuted);
 }
 
+void HospitalGui::beginClip(const Box& b) {
+    const float W = static_cast<float>(kWidth), H = static_cast<float>(kHeight);
+    sf::View view(makeFloatRect(b.x, b.y, b.w, b.h));   // same coordinates as the window...
+    view.setViewport(makeFloatRect(b.x / W, b.y / H, b.w / W, b.h / H));   // ...drawn only inside b
+    window_.setView(view);
+}
+
+void HospitalGui::endClip() { window_.setView(window_.getDefaultView()); }
+
 void HospitalGui::drawButton(const Box& b, const std::string& label, bool active) {
     sf::Vector2i m = sf::Mouse::getPosition(window_);
     bool hover = b.contains(static_cast<float>(m.x), static_cast<float>(m.y));
@@ -401,6 +437,8 @@ bool HospitalGui::isHighlighted(const PersonKey& key) const {
         if (p->key() == key) return true;
     for (const Doctor* d : lookup_.doctors)
         if (d->key() == key) return true;
+    for (const HistoryMatch& h : lookup_.histories)
+        if (h.key == key) return true;
     return false;
 }
 
@@ -420,20 +458,22 @@ void HospitalGui::draw() {
 
 void HospitalGui::drawHeader() {
     drawText("Nota Hospital ER", 16, 8, 22, kText);
-    std::string sub = hospital_.clock() + "   (" + std::to_string(simtime::kMinutesPerTick) + " min per tick)";
+    std::string sub = hospital_.clock() + "   " +
+                      (hospital_.finished() ? std::string("(all patients done)")
+                                            : "(" + std::to_string(simtime::kMinutesPerTick) + " min per tick)");
     drawText(sub, 16, 38, 14, kMuted);
 
     HospitalStats s = hospital_.stats();
-    const float sx = 300;
+    const float sx = 262;
     drawText("Waiting " + std::to_string(s.waiting) + "     In treatment " + std::to_string(s.inTreatment) +
                  "     Discharged " + std::to_string(s.discharged) + "     Not arrived " +
                  std::to_string(s.notYetArrived),
              sx, 12, 14, kText, btnStep_.x - sx - 10);
     const int avgWaitMinutes = static_cast<int>(s.averageWaitTicks * simtime::kMinutesPerTick + 0.5);
-    std::string line2 = "Went critical " + std::to_string(s.wentCritical) + "     Avg wait " +
-                        std::to_string(avgWaitMinutes) + "m     Doctors on shift " +
-                        std::to_string(s.doctorsOnShift) + "/" + std::to_string(hospital_.doctors().size());
-    if (hospital_.finished()) line2 += "     Day's patients all done";
+    std::string line2 = "Critical " + std::to_string(s.wentCritical) + "   Worse " +
+                        std::to_string(s.deteriorations) + "   Handoffs " + std::to_string(s.handoffs) +
+                        "   Avg wait " + std::to_string(avgWaitMinutes) + "m   Doctors " +
+                        std::to_string(s.doctorsOnDuty) + "/" + std::to_string(hospital_.doctors().size());
     drawText(line2, sx, 36, 14, s.wentCritical > 0 ? kWarn : kMuted, btnStep_.x - sx - 10);
 
     drawButton(btnStep_, "Next tick  [Space]", false);
@@ -470,14 +510,22 @@ void HospitalGui::drawWaiting() {
         drawTextCentered(std::to_string(p.condition()), b.x + 26, y + 9, 15, kDark);
 
         drawText(std::to_string(idx + 1) + ". " + p.name() + ", " + std::to_string(p.age()), b.x + 50, y + 2, 15,
-                 kText, 210);
+                 kText, 154);
+        // Decline rate, and how far they have got worse since arriving (e.g. "fast 4->7").
+        std::string trend = toString(p.declineRate());
+        if (p.condition() != p.initialCondition())
+            trend += " " + std::to_string(p.initialCondition()) + "->" + std::to_string(p.condition());
+        drawText(trend, b.x + 206, y + 5, 12, declineColor(p.declineRate()));
         drawTextRight("waited " + simtime::formatDuration(p.ticksWaited(now)), b.right() - 14, y + 4, 13, kMuted);
-        drawText(p.ailment(), b.x + 50, y + 21, 12, kMuted, 200);
+        drawText(p.ailment(), b.x + 50, y + 21, 12, kMuted, 190);
+        if (p.isReturning()) drawText("history", b.x + 246, y + 21, 11, kHistory);
         if (p.isCritical()) {
             drawTextRight("CRITICAL", b.right() - 14, y + 21, 12, kBad);
+        } else if (!p.hasTimeLimit()) {
+            drawTextRight("no time limit", b.right() - 14, y + 21, 12, kMuted);
         } else {
             int left = p.ticksUntilCritical(now);
-            drawTextRight("critical in " + simtime::formatDuration(left), b.right() - 14, y + 21, 12,
+            drawTextRight("limit " + simtime::formatDuration(left), b.right() - 14, y + 21, 12,
                           left <= 2 ? kWarn : kMuted);
         }
     }
@@ -486,7 +534,6 @@ void HospitalGui::drawWaiting() {
 void HospitalGui::drawDoctors() {
     const Box& b = doctorsBox_;
     const auto& doctors = hospital_.doctors();
-    const int minute = simtime::minuteOfDay(hospital_.tick());
 
     const float rowH = 42.f, top = b.y + 36.f;
     const int visible = static_cast<int>((b.h - 40.f) / rowH);
@@ -497,7 +544,7 @@ void HospitalGui::drawDoctors() {
     for (int i = 0; i < visible && scrollDoctors_ + i < n; ++i) {
         const Doctor& d = *doctors[scrollDoctors_ + i];
         const float y = top + i * rowH;
-        const bool onShift = d.isOnShift(minute);
+        const bool onShift = d.onDuty();
         sf::Color stripe = d.isBusy() ? kAccent : (onShift ? kGood : kEdge);
         drawRect({b.x + 6, y, b.w - 12, rowH - 4}, (scrollDoctors_ + i) % 2 ? kRowAlt : kPanel);
         drawRect({b.x + 6, y, 4, rowH - 4}, stripe);
@@ -515,14 +562,16 @@ void HospitalGui::drawDoctors() {
         sf::Color statusColor;
         if (d.isBusy()) {
             const Patient& p = *d.currentPatient();
-            status = (onShift ? "Treating " : "Finishing (shift over) ") + p.name() + ", level " +
-                     std::to_string(p.condition()) + " - " + simtime::formatDuration(d.ticksRemaining()) + " left";
+            status = "Treating " + p.name() + ", level " + std::to_string(p.condition()) + " - " +
+                     simtime::formatDuration(d.ticksRemaining()) + " left";
             statusColor = kAccent;
         } else if (onShift) {
-            status = "Available";
+            const int end = hospital_.scheduler().currentEndFor(&d);
+            status = end >= 0 ? "Available until " + simtime::formatHHMM(simtime::minuteOfDay(end)) : "Available";
             statusColor = kGood;
         } else {
-            status = "Off shift";
+            const int next = hospital_.scheduler().nextStartFor(&d);
+            status = next >= 0 ? "Off duty - back " + simtime::formatClock(next) : "Off duty";
             statusColor = kMuted;
         }
         drawText(d.shiftString(), b.x + 18, y + 21, 12, kMuted);
@@ -537,7 +586,7 @@ void HospitalGui::drawLog() {
     const int visible = static_cast<int>((b.h - 40.f) / lineH);
     const int n = static_cast<int>(log.size());
     clampScroll(scrollLog_, n, visible);
-    drawPanel(b, "Event log (newest first)", "Space: next tick   H: +1 hour   A: auto   F: search   Tab: B-Tree view");
+    drawPanel(b, "Event log (newest first)", "Space: next tick   H: +1 hour   A: auto   F: search   Tab: next tab");
 
     for (int i = 0; i < visible; ++i) {
         int idx = n - 1 - (scrollLog_ + i);
@@ -545,6 +594,10 @@ void HospitalGui::drawLog() {
         const std::string& line = log[idx];
         sf::Color c = kText;
         if (line.find("CRITICAL") != std::string::npos) c = kBad;
+        else if (line.find("Worse:") != std::string::npos || line.find("Handed back") != std::string::npos) c = kWarn;
+        else if (line.find("Returning") != std::string::npos || line.find("chart") != std::string::npos ||
+                 line.find("Follow-up") != std::string::npos)
+            c = kHistory;
         else if (line.find("discharged") != std::string::npos) c = kGood;
         else if (line.find("shift") != std::string::npos) c = kMuted;
         else if (line.find("is seeing") != std::string::npos) c = kAccent;
@@ -556,11 +609,12 @@ void HospitalGui::drawRightPanel() {
     drawPanel(rightBox_, "");
     drawButton(tabLookup_, "Lookup", tab_ == Tab::Lookup);
     drawButton(tabTree_, "B-Trees", tab_ == Tab::Tree);
-    drawTextRight("Tab to switch", rightBox_.right() - 12, rightBox_.y + 16, 12, kMuted);
+    drawButton(tabShifts_, "Shifts", tab_ == Tab::Shifts);
 
     Box area{rightBox_.x + 12, rightBox_.y + 48, rightBox_.w - 24, rightBox_.h - 56};
     if (tab_ == Tab::Lookup) drawLookup(area);
-    else drawTreeView(area);
+    else if (tab_ == Tab::Tree) drawTreeView(area);
+    else drawShifts(area);
 }
 
 void HospitalGui::drawLookup(const Box& area) {
@@ -573,23 +627,27 @@ void HospitalGui::drawLookup(const Box& area) {
         drawText(query_ + (caret ? "|" : ""), queryBox_.x + 10, queryBox_.y + 7, 15, kText, queryBox_.w - 20);
     }
     float y = queryBox_.bottom() + 8;
-    drawText("Name prefix: Sam      Exact: Sam Lee, 34, 1991-12-30", area.x, y, 12, kMuted, area.w);
+    drawText("e.g.  Robert    or    Robert Chen, 67, 1959-04-22", area.x, y, 12, kMuted, area.w);
     y += 24;
 
     if (!hasLookup_) {
         const char* lines[] = {
-            "Patients are added to the patient B-Tree when they",
-            "arrive; doctors are added when the data is loaded.",
+            "Searches the people in the hospital now (patient",
+            "and doctor B-Trees) and every patient's visit",
+            "history (hash table).",
             "",
-            "A name prefix does an in-order range search, so",
-            "everyone whose name starts with it is listed.",
+            "A name prefix range-searches the B-Trees and scans",
+            "the history keys.",
             "",
-            "\"name, age, date of birth\" is the full key and does",
-            "a normal B-Tree search. The number of nodes the",
-            "search visited is shown with the result.",
+            "\"name, age, date of birth\" is the full key: one",
+            "search in each B-Tree and one hash lookup. A",
+            "patient's history is a stack, listed newest first;",
+            "the top entry is what a doctor sees when they open",
+            "the chart.",
             "",
-            "Press Enter to search. Matching keys are also",
-            "highlighted in the B-Trees tab."};
+            "Try: Robert Chen, 67, 1959-04-22   or   Arthur",
+            "Press Enter to search. Matches are also highlighted",
+            "in the B-Trees tab."};
         for (const char* l : lines) {
             drawText(l, area.x, y, 13, kMuted);
             y += 19;
@@ -600,40 +658,56 @@ void HospitalGui::drawLookup(const Box& area) {
     drawText(lookup_.message, area.x, y, 14, lookup_.ok ? kText : kBad, area.w);
     y += 20;
     if (lookup_.exact) {
-        drawText("Patient tree: " + std::to_string(lookup_.patientNodesVisited) + " of " +
-                     std::to_string(hospital_.patientTree().nodeCount()) + " nodes visited (height " +
-                     std::to_string(hospital_.patientTree().height()) + ").  Doctor tree: " +
-                     std::to_string(lookup_.doctorNodesVisited) + " visited.",
+        drawText("Patient B-Tree: " + std::to_string(lookup_.patientNodesVisited) + " of " +
+                     std::to_string(hospital_.patientTree().nodeCount()) + " nodes visited.  Doctor B-Tree: " +
+                     std::to_string(lookup_.doctorNodesVisited) + ".",
+                 area.x, y, 12, kMuted, area.w);
+        y += 16;
+        drawText("History hash table: " + std::to_string(lookup_.historyKeysCompared) +
+                     " key(s) compared in 1 of " + std::to_string(hospital_.history().bucketCount()) + " buckets.",
                  area.x, y, 12, kMuted, area.w);
         y += 18;
     }
 
-    // Result cards: patients first, then doctors.
+    // Result cards, scrolled by pixels and clipped to the list area:
+    // patients in the hospital, doctors on duty, then visit histories.
+    const Box list{area.x, y + 2, area.w, area.bottom() - y - 2};
     const float cardH = 88.f, gap = 8.f;
-    const int total = static_cast<int>(lookup_.patients.size() + lookup_.doctors.size());
-    const int visible = std::max(1, static_cast<int>((area.bottom() - y - 4) / (cardH + gap)));
-    clampScroll(scrollCards_, total, visible);
-    if (total > visible)
-        drawTextRight(std::to_string(scrollCards_ + 1) + "-" + std::to_string(std::min(total, scrollCards_ + visible)) +
-                          " of " + std::to_string(total) + " (scroll)",
-                      area.right(), y - 18, 12, kMuted);
-
-    for (int i = 0; i < visible && scrollCards_ + i < total; ++i) {
-        const int idx = scrollCards_ + i;
-        const float cy = y + 4 + i * (cardH + gap);
-        drawRect({area.x, cy, area.w, cardH}, kRowAlt, kEdge, 1.f);
-        if (idx < static_cast<int>(lookup_.patients.size()))
-            drawPatientCard(*lookup_.patients[idx], area.x, cy, area.w);
-        else
-            drawDoctorCard(*lookup_.doctors[idx - lookup_.patients.size()], area.x, cy, area.w);
+    float total = 0.f;
+    total += (cardH + gap) * static_cast<float>(lookup_.patients.size() + lookup_.doctors.size());
+    for (const HistoryMatch& m : lookup_.histories) total += historyCardHeight(m) + gap;
+    if (lookup_.ok && total == 0.f) {
+        drawText("Nobody matched.", list.x, list.y + 4, 13, kMuted);
+        return;
     }
+    scrollCards_ = std::min(scrollCards_, std::max(0.f, total - list.h));
+    if (total > list.h) drawTextRight("scroll for more", area.right(), y - 18, 12, kMuted);
+
+    beginClip(list);
+    float cy = list.y - scrollCards_;
+    for (const Patient* p : lookup_.patients) {
+        drawRect({list.x, cy, list.w, cardH}, kRowAlt, kEdge, 1.f);
+        drawPatientCard(*p, list.x, cy, list.w);
+        cy += cardH + gap;
+    }
+    for (const Doctor* d : lookup_.doctors) {
+        drawRect({list.x, cy, list.w, cardH}, kRowAlt, kEdge, 1.f);
+        drawDoctorCard(*d, list.x, cy, list.w);
+        cy += cardH + gap;
+    }
+    for (const HistoryMatch& m : lookup_.histories) {
+        const float h = historyCardHeight(m);
+        if (cy + h >= list.y && cy <= list.bottom()) drawHistoryCard(m, list.x, cy, list.w);
+        cy += h + gap;
+    }
+    endClip();
 }
 
 void HospitalGui::drawPatientCard(const Patient& p, float x, float y, float w) {
     const int now = hospital_.tick();
     drawRect({x + 10, y + 10, 26, 26}, conditionColor(p.condition()));
     drawTextCentered(std::to_string(p.condition()), x + 23, y + 13, 14, kDark);
-    drawText("Patient: " + p.name(), x + 46, y + 6, 15, kText, w - 56);
+    drawText("In hospital: " + p.name(), x + 46, y + 6, 15, kText, w - 56);
     drawText("Age " + std::to_string(p.age()) + "   DOB " + p.dob() + "   " + p.ailment(), x + 46, y + 26, 12, kMuted,
              w - 56);
 
@@ -641,9 +715,9 @@ void HospitalGui::drawPatientCard(const Patient& p, float x, float y, float w) {
     sf::Color c = kText;
     switch (p.status()) {
         case PatientStatus::Waiting:
-            status = "Waiting " + simtime::formatDuration(p.ticksWaited(now)) +
-                     (p.isCritical() ? " - CRITICAL"
-                                     : " - critical in " + simtime::formatDuration(p.ticksUntilCritical(now)));
+            status = "Waiting " + simtime::formatDuration(p.ticksWaited(now));
+            if (p.isCritical()) status += " - CRITICAL";
+            else if (p.hasTimeLimit()) status += " - limit in " + simtime::formatDuration(p.ticksUntilCritical(now));
             c = p.isCritical() ? kBad : kWarn;
             break;
         case PatientStatus::InTreatment:
@@ -651,7 +725,7 @@ void HospitalGui::drawPatientCard(const Patient& p, float x, float y, float w) {
             c = kAccent;
             break;
         case PatientStatus::Discharged:
-            status = "Discharged " + simtime::formatClock(p.dischargeTick()) + " by Dr. " + p.doctor()->name();
+            status = "Discharged " + simtime::formatClock(p.dischargeTick());
             c = kGood;
             break;
         case PatientStatus::NotArrived:
@@ -660,25 +734,147 @@ void HospitalGui::drawPatientCard(const Patient& p, float x, float y, float w) {
             break;
     }
     drawText(status, x + 12, y + 46, 13, c, w - 24);
-    std::string history = "Arrived " + simtime::formatClock(p.arrivalTick()) + " at level " +
-                          std::to_string(p.initialCondition());
-    if (p.wentCritical()) history += ", went critical while waiting";
-    drawText(history, x + 12, y + 66, 12, kMuted, w - 24);
+    std::string info = "Arrived " + simtime::formatClock(p.arrivalTick()) + " at level " +
+                       std::to_string(p.initialCondition()) + ", " + toString(p.declineRate()) + " decline";
+    if (p.timesWorsened() > 0) info += ", worse " + std::to_string(p.timesWorsened()) + "x";
+    if (p.handoffs() > 0) info += ", " + std::to_string(p.handoffs()) + " handoff(s)";
+    drawText(info, x + 12, y + 66, 12, kMuted, w - 24);
 }
 
 void HospitalGui::drawDoctorCard(const Doctor& d, float x, float y, float w) {
-    const bool onShift = d.isOnShift(simtime::minuteOfDay(hospital_.tick()));
+    const bool onShift = d.onDuty();
     drawRect({x + 10, y + 10, 26, 26}, onShift ? kGood : kEdge);
     drawTextCentered("Dr", x + 23, y + 13, 13, kDark);
-    drawText("Doctor: Dr. " + d.name(), x + 46, y + 6, 15, kText, w - 56);
+    drawText("On duty: Dr. " + d.name(), x + 46, y + 6, 15, kText, w - 56);
     drawText("Age " + std::to_string(d.age()) + "   DOB " + d.dob() + "   Skill " + std::to_string(d.skill()) + "/10",
              x + 46, y + 26, 12, kMuted, w - 56);
     std::string status = d.isBusy() ? "Treating " + d.currentPatient()->name() + " (" +
                                           simtime::formatDuration(d.ticksRemaining()) + " left)"
-                                    : (onShift ? "Available" : "Off shift");
+                                    : (onShift ? "Available" : "Off duty");
     drawText(status, x + 12, y + 46, 13, d.isBusy() ? kAccent : (onShift ? kGood : kMuted), w - 24);
     drawText("Shift " + d.shiftString() + "   Patients seen: " + std::to_string(d.patientsSeen()), x + 12, y + 66, 12,
              kMuted, w - 24);
+}
+
+// Header (2 lines) + 2 lines per visit.
+float HospitalGui::historyCardHeight(const HistoryMatch& m) const {
+    return 46.f + 38.f * static_cast<float>(m.visits->size()) + 6.f;
+}
+
+void HospitalGui::drawHistoryCard(const HistoryMatch& m, float x, float y, float w) {
+    const float h = historyCardHeight(m);
+    drawRect({x, y, w, h}, kRowAlt, kEdge, 1.f);
+    drawRect({x, y, 4, h}, kHistory);
+    drawText("History: " + m.key.toString(), x + 12, y + 6, 15, kText, w - 24);
+    drawText(std::to_string(m.visits->size()) + " visit(s), newest first (a stack: top = latest)", x + 12, y + 26, 12,
+             kMuted, w - 24);
+
+    float vy = y + 46.f;
+    for (std::size_t i = 0; i < m.visits->size(); ++i) {
+        const Visit& v = m.visits->fromTop(i);
+        if (i > 0) drawRect({x + 12, vy - 3, w - 24, 1}, kEdge);
+        float tx = x + 12;
+        if (i == 0) {   // the entry peek() returns
+            drawRect({tx, vy + 1, 30, 15}, kHistory);
+            drawTextCentered("TOP", tx + 15, vy + 1, 11, kDark);
+            tx += 36;
+        }
+        std::string when = v.date + (v.time.empty() ? "" : " " + v.time);
+        drawText(when, tx, vy, 12, i == 0 ? kText : kMuted);
+        float dx = tx + textWidth(when, 12) + 10;
+        std::string diag = v.diagnosis;
+        if (v.worstLevel >= 0) diag += " (level " + std::to_string(v.arrivalLevel) +
+                                       (v.worstLevel != v.arrivalLevel ? "->" + std::to_string(v.worstLevel) : "") + ")";
+        drawText(diag, dx, vy, 12, i == 0 ? kText : kMuted, x + w - 12 - dx);
+
+        std::string line2 = v.treatment;
+        if (!v.doctor.empty()) line2 += "  - Dr. " + v.doctor;
+        if (!v.followUpOf.empty()) line2 = "Follow-up to " + v.followUpOf + ": " + line2;
+        drawText(line2, x + 12, vy + 17, 12, v.followUpOf.empty() ? kMuted : kHistory, w - 24);
+        vy += 38.f;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shifts view (Addition 3)
+// ---------------------------------------------------------------------------
+
+void HospitalGui::drawShifts(const Box& area) {
+    const ShiftScheduler& sched = hospital_.scheduler();
+    const std::vector<const Doctor*> pool = hospital_.availableDoctorsInPriorityOrder();
+    const std::vector<ShiftEvent> ends = sched.upcomingEnds();
+    const std::vector<ShiftEvent> starts = sched.upcomingStarts();
+    std::vector<const Doctor*> allDay;
+    for (const auto& d : hospital_.doctors())
+        if (d->worksAllDay()) allDay.push_back(d.get());
+
+    const float rowH = 20.f;
+    // Total height: 3 section headers + their rows + notes.
+    const float total = 3 * 42.f + rowH * static_cast<float>(std::max<std::size_t>(1, pool.size()) +
+                                                            std::max<std::size_t>(1, ends.size() + allDay.size()) +
+                                                            std::max<std::size_t>(1, starts.size())) + 70.f;
+    scrollShifts_ = std::min(scrollShifts_, std::max(0.f, total - area.h));
+
+    beginClip(area);
+    float y = area.y - scrollShifts_;
+
+    auto header = [&](const std::string& title, const std::string& sub) {
+        drawText(title, area.x, y, 14, kText, area.w);
+        drawText(sub, area.x, y + 18, 11, kMuted, area.w);
+        y += 38.f;
+    };
+
+    header("Available doctors (" + std::to_string(pool.size()) + ")",
+           "Priority queue by skill. The top takes the sickest patient.");
+    if (pool.empty()) {
+        drawText("Everyone on duty is busy.", area.x + 8, y, 12, kMuted);
+        y += rowH;
+    }
+    for (std::size_t i = 0; i < pool.size(); ++i) {
+        const Doctor& d = *pool[i];
+        drawText(std::to_string(i + 1) + ". Dr. " + d.name(), area.x + 8, y, 13, i == 0 ? kGood : kText, 220);
+        const float barX = area.right() - 10 * 7.f;
+        for (int s = 0; s < 10; ++s) drawRect({barX + s * 7.f, y + 4, 5, 10}, s < d.skill() ? kAccent : kEdge);
+        drawTextRight("skill " + std::to_string(d.skill()), barX - 6, y + 1, 12, kMuted);
+        y += rowH;
+    }
+    y += 4.f;
+
+    header("On duty now (" + std::to_string(ends.size() + allDay.size()) + ")",
+           "Min-heap by shift end. Ending mid-treatment = handoff.");
+    for (const ShiftEvent& e : ends) {
+        const Doctor& d = *e.doctor;
+        drawText("ends " + simtime::formatClock(e.tick), area.x + 8, y, 12, kWarn);
+        std::string who = "Dr. " + d.name() + (d.isBusy() ? "  (treating " + d.currentPatient()->name() + ")" : "");
+        drawText(who, area.x + 128, y, 12, d.isBusy() ? kAccent : kText, area.w - 128);
+        y += rowH;
+    }
+    for (const Doctor* d : allDay) {
+        drawText("24 hours", area.x + 8, y, 12, kMuted);
+        drawText("Dr. " + d->name(), area.x + 128, y, 12, kText, area.w - 128);
+        y += rowH;
+    }
+    if (ends.empty() && allDay.empty()) {
+        drawText("Nobody is on duty.", area.x + 8, y, 12, kBad);
+        y += rowH;
+    }
+    y += 4.f;
+
+    header("Shift start queue (" + std::to_string(starts.size()) + ")",
+           "FIFO queue. A started shift rejoins the back for tomorrow.");
+    for (std::size_t i = 0; i < starts.size(); ++i) {
+        const ShiftEvent& e = starts[i];
+        drawText(simtime::formatClock(e.tick), area.x + 8, y, 12, i == 0 ? kGood : kMuted);
+        drawText("Dr. " + e.doctor->name() + "  " + e.doctor->shiftString(), area.x + 128, y, 12, kText,
+                 area.w - 128);
+        y += rowH;
+    }
+    y += 10.f;
+    const HospitalStats st = hospital_.stats();
+    drawText("Handoffs so far: " + std::to_string(st.handoffs) + ".   Doctor B-Tree: " +
+                 std::to_string(hospital_.doctorTree().size()) + " on duty.",
+             area.x, y, 12, kMuted, area.w);
+    endClip();
 }
 
 // ---------------------------------------------------------------------------
@@ -701,7 +897,19 @@ void HospitalGui::drawTreeView(const Box& area) {
 
     const auto& dt = hospital_.doctorTree();
     const auto& pt = hospital_.patientTree();
+    auto deletes = [](const auto& stats) {
+        return std::to_string(stats.deletes) + " deletes, " + std::to_string(stats.borrows) + " borrows, " +
+               std::to_string(stats.merges) + " merges, " + std::to_string(stats.rootShrinks) + " shrinks";
+    };
     float y = area.y - scrollTree_;
+    if (y >= area.y) drawText("Only people in the hospital now. Discharged patients and off-duty", area.x, y, 12, kMuted);
+    y += 16;
+    if (y >= area.y) drawText("doctors are deleted (their history stays in the hash table).", area.x, y, 12, kMuted);
+    y += 22;
+    if (y >= area.y) drawText("Doctor tree: " + deletes(dt.deleteStats()), area.x, y, 12, kHistory, area.w);
+    y += 16;
+    if (y >= area.y) drawText("Patient tree: " + deletes(pt.deleteStats()), area.x, y, 12, kHistory, area.w);
+    y += 24;
     y = drawTreeLevels("Doctor B-Tree (t = " + std::to_string(Hospital::kBTreeDegree) + "): " +
                            std::to_string(dt.size()) + " keys, " + std::to_string(dt.nodeCount()) + " nodes, height " +
                            std::to_string(dt.height()),

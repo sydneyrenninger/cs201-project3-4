@@ -32,6 +32,22 @@ std::string PersonKey::toString() const {
     return name_ + ", " + std::to_string(age_) + ", " + dob_;
 }
 
+std::size_t PersonKeyHash::operator()(const PersonKey& key) const {
+    unsigned long long h = 14695981039346656037ull;   // FNV offset basis
+    auto mix = [&h](const std::string& s) {
+        for (unsigned char c : s) {
+            h ^= c;
+            h *= 1099511628211ull;   // FNV prime
+        }
+        h ^= 0xff;   // field separator, so ("ab", "c") and ("a", "bc") differ
+        h *= 1099511628211ull;
+    };
+    mix(key.folded());
+    mix(std::to_string(key.age()));
+    mix(key.dob());
+    return static_cast<std::size_t>(h);
+}
+
 std::pair<PersonKey, PersonKey> PersonKey::prefixRange(const std::string& prefix) {
     // '\x7f' sorts after every printable ASCII character, so any name that
     // starts with the prefix falls between these two keys.

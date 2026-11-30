@@ -4,7 +4,7 @@
 //
 //   ./hospital_cli                      interactive (press Enter to advance)
 //   ./hospital_cli --run 96             run 96 ticks, print the log and a summary
-//   ./hospital_cli doctors.csv patients.csv [--run N]
+//   ./hospital_cli doctors.csv patients.csv [history.csv] [--run N]
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -28,16 +28,17 @@ void printWaiting(const Hospital& h) {
     auto waiting = h.waitingInPriorityOrder();
     std::cout << "Waiting room (" << waiting.size() << ", in the order they will be seen):\n";
     for (const Patient* p : waiting) {
-        std::cout << "  level " << std::setw(2) << p->condition() << "  " << std::left << std::setw(18) << p->name()
+        std::cout << "  level " << std::setw(2) << p->condition() << " (arrived " << p->initialCondition() << ", "
+                  << std::setw(6) << toString(p->declineRate()) << ")  " << std::left << std::setw(18) << p->name()
                   << std::right << " waited " << std::setw(7) << simtime::formatDuration(p->ticksWaited(h.tick()));
         if (p->isCritical()) std::cout << "  CRITICAL";
-        else std::cout << "  critical in " << simtime::formatDuration(p->ticksUntilCritical(h.tick()));
-        std::cout << "  (" << p->ailment() << ")\n";
+        else if (p->hasTimeLimit())
+            std::cout << "  critical in " << simtime::formatDuration(p->ticksUntilCritical(h.tick()));
+        std::cout << "  (" << p->ailment() << ")" << (p->isReturning() ? " [returning]" : "") << '\n';
     }
 }
 
 void printDoctors(const Hospital& h) {
-    const int now = simtime::minuteOfDay(h.tick());
     std::cout << "Doctors:\n";
     for (const auto& d : h.doctors()) {
         std::cout << "  Dr. " << std::left << std::setw(15) << d->name() << std::right << " skill " << std::setw(2)
@@ -45,12 +46,28 @@ void printDoctors(const Hospital& h) {
         if (d->isBusy())
             std::cout << "treating " << d->currentPatient()->name() << " ("
                       << simtime::formatDuration(d->ticksRemaining()) << " left)";
-        else if (d->isOnShift(now))
+        else if (d->onDuty())
             std::cout << "available";
-        else
-            std::cout << "off shift";
+        else {
+            int next = h.scheduler().nextStartFor(d.get());
+            std::cout << "off duty";
+            if (next >= 0) std::cout << ", next shift " << simtime::formatClock(next);
+        }
         std::cout << '\n';
     }
+}
+
+void printShifts(const Hospital& h) {
+    std::cout << "Available doctor pool (highest skill first):\n";
+    for (const Doctor* d : h.availableDoctorsInPriorityOrder())
+        std::cout << "  Dr. " << d->name() << " (skill " << d->skill() << ")\n";
+    std::cout << "On duty, shift ends (min-heap, soonest first):\n";
+    for (const ShiftEvent& e : h.scheduler().upcomingEnds())
+        std::cout << "  " << simtime::formatClock(e.tick) << "  Dr. " << e.doctor->name() << '\n';
+    std::cout << "Upcoming shift starts (queue, front first):\n";
+    for (const ShiftEvent& e : h.scheduler().upcomingStarts())
+        std::cout << "  " << simtime::formatClock(e.tick) << "  Dr. " << e.doctor->name() << " ("
+                  << e.doctor->shiftString() << ")\n";
 }
 
 void printStats(const Hospital& h) {
@@ -59,27 +76,49 @@ void printStats(const Hospital& h) {
               << s.discharged << " | not arrived " << s.notYetArrived << " | went critical " << s.wentCritical
               << " | avg wait " << std::fixed << std::setprecision(0)
               << s.averageWaitTicks * simtime::kMinutesPerTick << " min"
-              << " | doctors on shift " << s.doctorsOnShift << '\n';
-    std::cout << "Patient B-Tree: " << h.patientTree().size() << " keys, height " << h.patientTree().height()
-              << ", " << h.patientTree().nodeCount() << " nodes.  Doctor B-Tree: " << h.doctorTree().size()
-              << " keys, height " << h.doctorTree().height() << ".\n";
+              << " | doctors on duty " << s.doctorsOnDuty << '\n';
+    std::cout << "Got worse " << s.deteriorations << " times | handoffs at shift end " << s.handoffs
+              << " | returning patients " << s.returningPatients << " | follow-ups " << s.followUps << '\n';
+    const auto& pt = h.patientTree();
+    const auto& dt = h.doctorTree();
+    std::cout << "Patient B-Tree (active): " << pt.size() << " keys, height " << pt.height() << ", "
+              << pt.nodeCount() << " nodes; deletes " << pt.deleteStats().deletes << " (borrows "
+              << pt.deleteStats().borrows << ", merges " << pt.deleteStats().merges << ", root shrinks "
+              << pt.deleteStats().rootShrinks << ").\n";
+    std::cout << "Doctor B-Tree (on duty): " << dt.size() << " keys, height " << dt.height() << "; deletes "
+              << dt.deleteStats().deletes << ".\n";
+    const auto& ht = h.history();
+    std::cout << "History hash table: " << s.historyPatients << " patients, " << s.historyVisits << " visits, "
+              << ht.bucketCount() << " buckets, load " << std::setprecision(2) << ht.loadFactor()
+              << ", longest chain " << ht.longestChain() << ".\n"
+              << std::setprecision(6);
+    std::cout.unsetf(std::ios::fixed);
+}
+
+void printHistory(const HistoryMatch& m) {
+    std::cout << "  History of " << m.key.toString() << " (" << m.visits->size()
+              << " visit(s), latest first; the first line is the top of the stack):\n";
+    for (std::size_t i = 0; i < m.visits->size(); ++i)
+        std::cout << "    " << (i == 0 ? "TOP " : "    ") << describeVisit(m.visits->fromTop(i)) << '\n';
 }
 
 void printLookup(const Hospital& h, const std::string& query) {
     LookupResult r = h.lookup(query);
     std::cout << r.message;
-    if (r.exact) std::cout << " (patient tree: " << r.patientNodesVisited << " node(s) visited)";
+    if (r.exact)
+        std::cout << " (patient B-Tree: " << r.patientNodesVisited << " node(s) visited; history hash table: "
+                  << r.historyKeysCompared << " key(s) compared)";
     std::cout << '\n';
     for (const Patient* p : r.patients) {
-        std::cout << "  Patient " << p->key().toString() << " - " << toString(p->status()) << ", level "
-                  << p->condition() << ", " << p->ailment() << ", arrived "
-                  << simtime::formatClock(p->arrivalTick());
-        if (p->doctor()) std::cout << ", seen by Dr. " << p->doctor()->name();
+        std::cout << "  In hospital: patient " << p->key().toString() << " - " << toString(p->status()) << ", level "
+                  << p->condition() << ", " << p->ailment() << ", " << toString(p->declineRate()) << " decline";
+        if (p->doctor()) std::cout << ", with Dr. " << p->doctor()->name();
         std::cout << '\n';
     }
     for (const Doctor* d : r.doctors)
-        std::cout << "  Doctor  " << d->key().toString() << " - skill " << d->skill() << ", shift "
+        std::cout << "  On duty: Dr. " << d->key().toString() << " - skill " << d->skill() << ", shift "
                   << d->shiftString() << ", patients seen " << d->patientsSeen() << '\n';
+    for (const HistoryMatch& m : r.histories) printHistory(m);
 }
 
 void printHelp() {
@@ -88,8 +127,10 @@ void printHelp() {
                  "  n <k>            advance k ticks\n"
                  "  w                show the waiting room in priority order\n"
                  "  d                show doctors\n"
+                 "  t                show the shift schedule (queue, end heap, available pool)\n"
                  "  s                show statistics\n"
-                 "  f <query>        look up a patient/doctor: a name prefix, or name, age, YYYY-MM-DD\n"
+                 "  f <query>        look up: a name prefix, or name, age, YYYY-MM-DD (shows history)\n"
+                 "  u <key> ; <note> add a follow-up, e.g.  u Sam Lee, 34, 1992-02-14 ; cast removed\n"
                  "  h                help\n"
                  "  q                quit\n";
 }
@@ -99,6 +140,7 @@ void printHelp() {
 int main(int argc, char* argv[]) {
     std::string doctorsCsv = "data/doctors.csv";
     std::string patientsCsv = "data/patients.csv";
+    std::string historyCsv = "data/history.csv";
     int runTicks = -1;
 
     int positional = 0;
@@ -108,16 +150,20 @@ int main(int argc, char* argv[]) {
             runTicks = std::stoi(argv[++i]);
         } else if (positional == 0) {
             doctorsCsv = arg;
+            historyCsv = "";   // custom data: history only if given
             ++positional;
         } else if (positional == 1) {
             patientsCsv = arg;
+            ++positional;
+        } else if (positional == 2) {
+            historyCsv = arg;
             ++positional;
         }
     }
 
     std::unique_ptr<Hospital> hospital;
     try {
-        hospital = Hospital::fromFiles(doctorsCsv, patientsCsv);
+        hospital = Hospital::fromFiles(doctorsCsv, patientsCsv, historyCsv);
     } catch (const std::exception& e) {
         std::cerr << "Error loading data: " << e.what() << '\n';
         return 1;
@@ -154,12 +200,26 @@ int main(int argc, char* argv[]) {
             printWaiting(h);
         } else if (cmd == "d") {
             printDoctors(h);
+        } else if (cmd == "t") {
+            printShifts(h);
         } else if (cmd == "s") {
             printStats(h);
         } else if (cmd == "f") {
             std::string rest;
             std::getline(in, rest);
             printLookup(h, rest);
+        } else if (cmd == "u") {
+            std::string rest;
+            std::getline(in, rest);
+            std::size_t semi = rest.find(';');
+            std::string message;
+            if (semi == std::string::npos) {
+                message = "Use: u name, age, YYYY-MM-DD ; note";
+            } else {
+                h.addFollowUp(rest.substr(0, semi), rest.substr(semi + 1), &message);
+                printNewLogLines(h);
+            }
+            std::cout << message << '\n';
         } else if (cmd == "q") {
             break;
         } else {

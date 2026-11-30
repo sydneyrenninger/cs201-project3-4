@@ -8,8 +8,9 @@
 //   ./generate_data [seed] [doctors] [patients] [days] [out_dir]
 //
 // Defaults: seed 201, 16 doctors, 400 patients, 3 days, out_dir data. Writes
-// <out_dir>/doctors_large.csv and <out_dir>/patients_large.csv. The same seed
-// always produces the same files, so results can be reproduced.
+// <out_dir>/doctors_large.csv, <out_dir>/patients_large.csv and
+// <out_dir>/history_large.csv. The same seed always produces the same files,
+// so results can be reproduced.
 //
 // What the data looks like:
 //   - Doctors have skill 1-10 and shifts of 8 or 12 hours spread around the
@@ -23,6 +24,11 @@
 //     poisoning, and so on).
 //   - Some patients share a name and age but have different dates of birth,
 //     like the hand written data, so name + age alone is not a unique key.
+//   - (Project 4) Every patient gets a decline rate: fast for short time
+//     limits, slow or stable for longer ones, with some randomness.
+//   - (Project 4) About 1 in 10 patients comes back on a later day as the
+//     same person (same name, age and date of birth), and about 1 in 6 has
+//     visits from before the simulation in history_large.csv.
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -84,7 +90,7 @@ std::string hhmm(int minutes) {
 // Date of birth for someone of the given age, as YYYY-MM-DD. Days go to 28 so
 // every month is valid.
 std::string makeDob(Gen& g, int age) {
-    char buf[16];
+    char buf[32];
     std::snprintf(buf, sizeof buf, "%04d-%02d-%02d", kRefYear - age, g.between(1, 12), g.between(1, 28));
     return buf;
 }
@@ -125,8 +131,21 @@ int rollArrivalMinuteOnDay(Gen& g, int day) {
     return minute;
 }
 
+// fast / slow / stable, mostly following the time limit like the loader's
+// default (see DataLoader.h), with a 1 in 5 chance of a different rate.
+const char* rollDecline(Gen& g, int limitMinutes) {
+    static const char* rates[] = {"fast", "slow", "stable"};
+    int base = limitMinutes <= 60 ? 0 : (limitMinutes <= 180 ? 1 : 2);
+    if (g.between(1, 5) == 1) base = g.between(0, 2);
+    return rates[base];
+}
+
+const std::vector<std::string> kPastTreatments = {
+    "Examined; sent home with care advice", "Antibiotics prescribed", "X-ray; splint applied",
+    "Blood work; medication adjusted", "Sutures; tetanus shot", "Observation overnight; discharged"};
+
 struct Patient {
-    std::string name, dob, ailment;
+    std::string name, dob, ailment, decline;
     int age, condition, day, minute, limit;
 };
 
@@ -203,6 +222,7 @@ int main(int argc, char* argv[]) {
         p.day = day;
         p.minute = minute;
         p.limit = timeLimit(g, p.condition);
+        p.decline = rollDecline(g, p.limit);
         patients.push_back(p);
     };
 
@@ -222,6 +242,22 @@ int main(int argc, char* argv[]) {
         addPatient("", day, rollArrivalMinuteOnDay(g, day), -1);
     }
 
+    // Returning patients: copy about 1 in 10 people to a later day (same key).
+    if (days > 1) {
+        const std::size_t firstVisits = patients.size();
+        for (std::size_t i = 0; i < firstVisits; ++i) {
+            if (patients[i].day >= days || g.between(1, 10) != 1) continue;
+            Patient back = patients[i];
+            back.day = g.between(patients[i].day + 1, days);
+            back.minute = rollArrivalMinute(g);
+            back.condition = rollCondition(g);
+            back.ailment = patients[i].ailment + " - follow-up";
+            back.limit = timeLimit(g, back.condition);
+            back.decline = rollDecline(g, back.limit);
+            patients.push_back(back);
+        }
+    }
+
     std::stable_sort(patients.begin(), patients.end(), [](const Patient& a, const Patient& b) {
         return a.day != b.day ? a.day < b.day : a.minute < b.minute;
     });
@@ -230,12 +266,32 @@ int main(int argc, char* argv[]) {
     if (!pout) { std::cerr << "could not write to " << outDir << "\n"; return 1; }
     pout << "# Synthetic Nota Hospital ER patients, made by tools/generate_data.cpp (seed " << seed << ").\n";
     pout << "# All names and records are made up. Some name + age pairs repeat with different dates of birth.\n";
-    pout << "name,age,dob,condition,ailment,arrival_day,arrival_time,time_limit_min\n";
+    pout << "name,age,dob,condition,ailment,arrival_day,arrival_time,time_limit_min,decline\n";
     for (const Patient& p : patients)
         pout << p.name << ',' << p.age << ',' << p.dob << ',' << p.condition << ',' << p.ailment << ',' << p.day
-             << ',' << hhmm(p.minute) << ',' << p.limit << '\n';
+             << ',' << hhmm(p.minute) << ',' << p.limit << ',' << p.decline << '\n';
 
-    std::cout << "Wrote " << doctorCount << " doctors and " << patients.size() << " patients over " << days
-              << " day(s) to " << outDir << "/ (seed " << seed << ")\n";
+    // ---- history from before the simulation (2026, before November 16) ----
+    std::ofstream hout(outDir + "/history_large.csv");
+    if (!hout) { std::cerr << "could not write to " << outDir << "\n"; return 1; }
+    hout << "# Synthetic visit history, made by tools/generate_data.cpp (seed " << seed << ").\n";
+    hout << "name,age,dob,date,time,diagnosis,treatment\n";
+    int historyRows = 0;
+    std::set<std::string> withHistory;
+    for (const Patient& p : patients) {
+        const std::string key = p.name + "|" + std::to_string(p.age) + "|" + p.dob;
+        if (g.between(1, 6) != 1 || !withHistory.insert(key).second) continue;
+        const int visits = g.between(1, 3);
+        for (int v = 0; v < visits; ++v) {
+            char date[32];
+            std::snprintf(date, sizeof date, "2026-%02d-%02d", g.between(1, 10), g.between(1, 28));
+            hout << p.name << ',' << p.age << ',' << p.dob << ',' << date << ',' << hhmm(g.between(0, 95) * 15) << ','
+                 << g.pick(kAilments).text << ',' << g.pick(kPastTreatments) << '\n';
+            ++historyRows;
+        }
+    }
+
+    std::cout << "Wrote " << doctorCount << " doctors, " << patients.size() << " patient visits over " << days
+              << " day(s) and " << historyRows << " history rows to " << outDir << "/ (seed " << seed << ")\n";
     return 0;
 }

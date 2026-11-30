@@ -1,4 +1,4 @@
-# Nota Hospital ER Simulation - CS 201 Project 3
+# Nota Hospital ER Simulation - CS 201 Project 4 (builds on Project 3)
 #
 #   make            build the SFML GUI            -> ./hospital
 #   make run        build and run the GUI
@@ -21,7 +21,7 @@ BUILD := build
 
 # Engine code shared by the GUI, the console version and the tests.
 CORE_SRC := src/PersonKey.cpp src/SimTime.cpp src/Patient.cpp src/Doctor.cpp \
-            src/DataLoader.cpp src/Hospital.cpp
+            src/DataLoader.cpp src/History.cpp src/ShiftScheduler.cpp src/Hospital.cpp
 GUI_SRC  := src/Gui.cpp src/main.cpp
 CLI_SRC  := src/cli_main.cpp
 TEST_SRC := tests/test_main.cpp
@@ -100,12 +100,13 @@ $(TEST_BIN): $(CORE_OBJ) $(TEST_OBJ)
 $(GEN_BIN): $(GEN_OBJ)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(STATIC)
 
-# Writes data/doctors_large.csv and data/patients_large.csv (same seed, same files).
+# Writes data/doctors_large.csv, data/patients_large.csv and data/history_large.csv
+# (same seed, same files).
 data: $(GEN_BIN)
 	./$(GEN_BIN)
 
 run-large: $(GUI_BIN) data
-	./$(GUI_BIN) data/doctors_large.csv data/patients_large.csv
+	./$(GUI_BIN) data/doctors_large.csv data/patients_large.csv data/history_large.csv
 
 test: $(TEST_BIN)
 	./$(TEST_BIN)

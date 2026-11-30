@@ -48,7 +48,7 @@ void checkDate(const std::string& dob) {
 
 // Calls handleRow(fields) for each data row, adding file/line info to errors.
 template <typename Fn>
-void readRows(const std::string& path, std::size_t expectedFields, Fn handleRow) {
+void readRows(const std::string& path, std::size_t minFields, std::size_t maxFields, Fn handleRow) {
     std::ifstream in(path);
     if (!in) throw std::runtime_error("could not open " + path);
     std::string line;
@@ -64,9 +64,10 @@ void readRows(const std::string& path, std::size_t expectedFields, Fn handleRow)
         }
         std::vector<std::string> fields = splitCsv(t);
         try {
-            if (fields.size() != expectedFields)
-                throw std::invalid_argument("expected " + std::to_string(expectedFields) + " fields, found " +
-                                            std::to_string(fields.size()));
+            if (fields.size() < minFields || fields.size() > maxFields)
+                throw std::invalid_argument("expected " + std::to_string(minFields) +
+                                            (maxFields > minFields ? " to " + std::to_string(maxFields) : "") +
+                                            " fields, found " + std::to_string(fields.size()));
             handleRow(fields);
         } catch (const std::exception& e) {
             throw std::runtime_error(path + ":" + std::to_string(lineNo) + ": " + e.what());
@@ -78,7 +79,7 @@ void readRows(const std::string& path, std::size_t expectedFields, Fn handleRow)
 
 std::vector<std::unique_ptr<Doctor>> loadDoctors(const std::string& path) {
     std::vector<std::unique_ptr<Doctor>> doctors;
-    readRows(path, 6, [&](const std::vector<std::string>& f) {
+    readRows(path, 6, 6, [&](const std::vector<std::string>& f) {
         int age = toInt(f[1], "age");
         checkRange(age, 18, 100, "age");
         checkDate(f[2]);
@@ -91,7 +92,7 @@ std::vector<std::unique_ptr<Doctor>> loadDoctors(const std::string& path) {
 
 std::vector<std::unique_ptr<Patient>> loadPatients(const std::string& path) {
     std::vector<std::unique_ptr<Patient>> patients;
-    readRows(path, 8, [&](const std::vector<std::string>& f) {
+    readRows(path, 8, 9, [&](const std::vector<std::string>& f) {
         int age = toInt(f[1], "age");
         checkRange(age, 0, 120, "age");
         checkDate(f[2]);
@@ -102,10 +103,37 @@ std::vector<std::unique_ptr<Patient>> loadPatients(const std::string& path) {
         int arrival = simtime::toTick(day, simtime::parseHHMM(f[6]));
         int limitMinutes = toInt(f[7], "time_limit_min");
         checkRange(limitMinutes, 1, 7 * simtime::kMinutesPerDay, "time_limit_min");
+        DeclineRate rate = f.size() == 9 ? parseDeclineRate(f[8]) : defaultDeclineRate(limitMinutes);
         patients.emplace_back(
-            new Patient(f[0], age, f[2], condition, f[4], arrival, simtime::minutesToTicks(limitMinutes)));
+            new Patient(f[0], age, f[2], condition, f[4], arrival, simtime::minutesToTicks(limitMinutes), rate));
     });
     return patients;
+}
+
+std::vector<HistoryRecord> loadHistory(const std::string& path) {
+    std::vector<HistoryRecord> records;
+    readRows(path, 7, 8, [&](const std::vector<std::string>& f) {
+        int age = toInt(f[1], "age");
+        checkRange(age, 0, 120, "age");
+        checkDate(f[2]);
+        simtime::parseDate(f[3]);                 // throws if malformed
+        if (!f[4].empty()) simtime::parseHHMM(f[4]);
+        if (f[5].empty()) throw std::invalid_argument("diagnosis is empty");
+        HistoryRecord r{PersonKey(f[0], age, f[2]), Visit()};
+        r.visit.date = f[3];
+        r.visit.time = f[4];
+        r.visit.diagnosis = f[5];
+        r.visit.treatment = f[6];
+        if (f.size() == 8) r.visit.doctor = f[7];
+        records.push_back(std::move(r));
+    });
+    return records;
+}
+
+DeclineRate defaultDeclineRate(int timeLimitMinutes) {
+    if (timeLimitMinutes <= 60) return DeclineRate::Fast;
+    if (timeLimitMinutes <= 180) return DeclineRate::Slow;
+    return DeclineRate::Stable;
 }
 
 }  // namespace dataloader
