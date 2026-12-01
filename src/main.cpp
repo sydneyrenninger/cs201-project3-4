@@ -1,4 +1,8 @@
 // main.cpp
+//
+// Contributors:
+//   GUI entry point: Long Huynh
+//
 // Entry point for the SFML version of the Nota Hospital simulation.
 //
 //   ./hospital                                    data/doctors.csv, data/patients.csv, data/history.csv

@@ -1,4 +1,8 @@
 // Gui.cpp
+//
+// Contributors:
+//   GUI: Long Huynh (Project 3 window; Project 4 lookup panel, history cards and GUI updates)
+//
 #include "Gui.h"
 
 #include <algorithm>

@@ -1,4 +1,12 @@
 // test_main.cpp
+//
+// Contributors:
+//   Each member wrote the tests for their own part:
+//     Sydney Renninger - B-Tree delete tests on both the patient and doctor trees
+//     Sameeksha Sharma - deterioration and triage tests
+//     Anh Thu Nguyen - shift scheduling, skill matching and handoff tests
+//     Long Huynh - hash table, stack, history and follow-up tests
+//
 // Self-contained tests for the B-Tree (insert, search, delete), the history
 // hash table and stacks, deterioration, shift scheduling and the simulation
 // rules. Build and run with:  make test

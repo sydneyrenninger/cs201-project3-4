@@ -1,4 +1,8 @@
 // Person.h
+//
+// Contributors:
+//   Project 3: Sameeksha Sharma, Sydney Renninger (shared base for the B-Tree records)
+//
 // Shared base for patients and doctors: name, age and date of birth, which
 // together form the PersonKey used by the B-Trees.
 #pragma once

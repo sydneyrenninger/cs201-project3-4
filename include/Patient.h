@@ -1,4 +1,8 @@
 // Patient.h
+//
+// Contributors:
+//   Project 4: Sameeksha Sharma (Addition 2: decline rates and deterioration while waiting)
+//
 // A patient with a condition level from 0 (healthy) to 10 (critical).
 //
 // Project 4 adds deterioration: while a patient waits, their condition can

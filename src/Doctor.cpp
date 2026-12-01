@@ -1,4 +1,8 @@
 // Doctor.cpp
+//
+// Contributors:
+//   Project 4: Anh Thu Nguyen (Addition 3: on/off duty and handoffs when a shift ends)
+//
 #include "Doctor.h"
 
 #include <algorithm>

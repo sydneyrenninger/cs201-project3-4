@@ -1,4 +1,10 @@
 // BTree.h
+//
+// Contributors:
+//   Project 3: Sameeksha Sharma (basic structure of the B-Tree), Sydney Renninger (insert and search)
+//   Project 4: Sydney Renninger (remove / delete: leaf and inside-node cases, borrow,
+//              merge, root shrink, and DeleteStats)
+//
 // A generic in-memory B-Tree (CLRS style, minimum degree t) that maps unique
 // keys to values. Project 3 needed insert and search; Project 4 adds remove
 // (delete), which keeps the trees holding only the people who are in the

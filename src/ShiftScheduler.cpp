@@ -1,4 +1,8 @@
 // ShiftScheduler.cpp
+//
+// Contributors:
+//   Project 4: Anh Thu Nguyen (Addition 3: shift-start queue and shift-end heap)
+//
 #include "ShiftScheduler.h"
 
 #include <algorithm>

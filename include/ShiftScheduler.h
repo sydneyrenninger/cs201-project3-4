@@ -1,4 +1,8 @@
 // ShiftScheduler.h
+//
+// Contributors:
+//   Project 4: Anh Thu Nguyen (Addition 3: shift-start queue and shift-end heap)
+//
 // Decides which doctors are working at each tick (Project 4, Addition 3).
 //
 //   starts_  a FIFO queue of upcoming shift starts, in time order. Shifts

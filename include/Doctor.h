@@ -1,4 +1,8 @@
 // Doctor.h
+//
+// Contributors:
+//   Project 4: Anh Thu Nguyen (Addition 3: on/off duty and handoffs when a shift ends)
+//
 // A doctor with a skill level (1-10) and a daily shift. Higher skill means a
 // shorter treatment time. In Project 4 the ShiftScheduler decides when a
 // doctor is on duty: only on-duty doctors are in the doctor B-Tree and in the

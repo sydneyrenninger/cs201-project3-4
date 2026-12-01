@@ -1,4 +1,8 @@
 // History.h
+//
+// Contributors:
+//   Project 4: Long Huynh (Addition 4: visits, history stacks and follow-ups)
+//
 // Patient history records (Project 4, Addition 4).
 //
 //   Visit       one visit: date, diagnosis (ailment), treatment, doctor

@@ -1,4 +1,8 @@
 // Patient.cpp
+//
+// Contributors:
+//   Project 4: Sameeksha Sharma (Addition 2: decline rates and deterioration while waiting)
+//
 #include "Patient.h"
 
 #include <algorithm>

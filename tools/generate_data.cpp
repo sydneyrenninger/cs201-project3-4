@@ -1,4 +1,8 @@
 // generate_data.cpp
+//
+// Contributors:
+//   Project 3: Long Huynh (synthetic data generator)
+//
 // Synthetic data generator for the Nota Hospital simulation.
 //
 // Writes a larger, fully made-up dataset in the same CSV format the loader

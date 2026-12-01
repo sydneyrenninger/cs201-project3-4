@@ -1,4 +1,8 @@
 // SimTime.cpp
+//
+// Contributors:
+//   Shared by the team (simulation clock helpers)
+//
 #include "SimTime.h"
 
 #include <cstdio>

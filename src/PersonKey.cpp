@@ -1,4 +1,9 @@
 // PersonKey.cpp
+//
+// Contributors:
+//   Project 3: Sameeksha Sharma, Sydney Renninger (the B-Tree key)
+//   Project 4: Long Huynh (Addition 4: the hash function and the name + date of birth key)
+//
 #include "PersonKey.h"
 
 #include <cctype>

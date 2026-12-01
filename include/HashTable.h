@@ -1,4 +1,8 @@
 // HashTable.h
+//
+// Contributors:
+//   Project 4: Long Huynh (Addition 4: patient history hash table)
+//
 // A hash table with separate chaining, written for Project 4 to hold every
 // patient's visit history. History lookups are always exact ("find this
 // person"), never "everyone between A and B", so we do not need the sorted

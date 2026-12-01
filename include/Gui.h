@@ -1,4 +1,8 @@
 // Gui.h
+//
+// Contributors:
+//   GUI: Long Huynh (Project 3 window; Project 4 lookup panel, history cards and GUI updates)
+//
 // SFML front end for the hospital simulation. The window shows:
 //   - a header with the clock, statistics and time-control buttons
 //   - the waiting room in priority order, color coded green (0) to red (10),

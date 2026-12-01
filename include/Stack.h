@@ -1,4 +1,8 @@
 // Stack.h
+//
+// Contributors:
+//   Project 4: Long Huynh (Addition 4: per-patient visit stack)
+//
 // A last-in, first-out stack, used for each patient's visit history. The
 // newest visit is pushed on top, so peek() (top) is always the most recent
 // visit: the first thing a doctor wants to see when opening a chart. Older

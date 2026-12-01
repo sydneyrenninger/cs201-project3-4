@@ -1,4 +1,8 @@
 // History.cpp
+//
+// Contributors:
+//   Project 4: Long Huynh (Addition 4: visits, history stacks and follow-ups)
+//
 #include "History.h"
 
 namespace {

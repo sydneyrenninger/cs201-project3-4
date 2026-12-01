@@ -1,4 +1,9 @@
 // PersonKey.h
+//
+// Contributors:
+//   Project 3: Sameeksha Sharma, Sydney Renninger (the B-Tree key)
+//   Project 4: Long Huynh (Addition 4: the hash function and the name + date of birth key)
+//
 // The key used to store people in the B-Trees and the history hash table.
 //
 // Identity is name + date of birth. Two people can share a name, and even a

@@ -1,4 +1,12 @@
 // Hospital.cpp
+//
+// Contributors:
+//   Shared engine; each member added the parts for their own addition:
+//     Sydney Renninger - deleting patients and doctors from the B-Trees (Addition 1)
+//     Sameeksha Sharma - triage priority queue and deterioration (Addition 2)
+//     Anh Thu Nguyen - shift changes, available-doctor pool and handoffs (Addition 3)
+//     Long Huynh - recording visits, history lookup and follow-ups (Addition 4)
+//
 #include "Hospital.h"
 
 #include <algorithm>

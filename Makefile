@@ -1,5 +1,8 @@
 # Nota Hospital ER Simulation - CS 201 Project 4 (builds on Project 3)
 #
+# Contributors:
+#   Makefile: Sydney Renninger (Project 4)
+#
 #   make            build the SFML GUI            -> ./hospital
 #   make run        build and run the GUI
 #   make cli        build the console version     -> ./hospital_cli

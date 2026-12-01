@@ -1,4 +1,8 @@
 // SimTime.h
+//
+// Contributors:
+//   Shared by the team (simulation clock helpers)
+//
 // Simulation clock helpers. Time only moves when the user presses a button;
 // each press is one "tick" of kMinutesPerTick minutes of hospital time.
 #pragma once

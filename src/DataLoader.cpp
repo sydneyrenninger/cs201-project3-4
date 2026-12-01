@@ -1,4 +1,8 @@
 // DataLoader.cpp
+//
+// Contributors:
+//   Project 4: Sameeksha Sharma (decline column), Long Huynh (history.csv loader)
+//
 #include "DataLoader.h"
 
 #include <cstdio>

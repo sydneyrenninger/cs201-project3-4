@@ -1,4 +1,8 @@
 // DataLoader.h
+//
+// Contributors:
+//   Project 4: Sameeksha Sharma (decline column), Long Huynh (history.csv loader)
+//
 // Reads the CSV datasets in data/. Lines that are blank or start with '#'
 // are ignored; the first non-comment line is the header row.
 //

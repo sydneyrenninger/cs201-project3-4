@@ -1,4 +1,12 @@
 // Hospital.h
+//
+// Contributors:
+//   Shared engine; each member added the parts for their own addition:
+//     Sydney Renninger - deleting patients and doctors from the B-Trees (Addition 1)
+//     Sameeksha Sharma - triage priority queue and deterioration (Addition 2)
+//     Anh Thu Nguyen - shift changes, available-doctor pool and handoffs (Addition 3)
+//     Long Huynh - recording visits, history lookup and follow-ups (Addition 4)
+//
 // The simulation engine. It owns every patient and doctor, keeps the people
 // who are in the hospital right now in B-Trees, keeps waiting patients in a
 // priority queue, schedules shifts, and keeps every patient's visit history

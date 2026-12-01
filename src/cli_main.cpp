@@ -1,4 +1,8 @@
 // cli_main.cpp
+//
+// Contributors:
+//   Shared by the team (console front end for the same engine)
+//
 // Console version of the simulation. It uses the same Hospital engine as the
 // SFML GUI and is handy for quick testing or on machines without SFML.
 //
