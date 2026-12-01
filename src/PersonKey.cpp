@@ -21,14 +21,15 @@ PersonKey::PersonKey(std::string name, int age, std::string dob)
     : name_(std::move(name)), folded_(toLower(name_)), age_(age), dob_(std::move(dob)) {}
 
 bool PersonKey::operator<(const PersonKey& other) const {
-    return std::tie(folded_, age_, dob_) < std::tie(other.folded_, other.age_, other.dob_);
+    return std::tie(folded_, dob_) < std::tie(other.folded_, other.dob_);
 }
 
 bool PersonKey::operator==(const PersonKey& other) const {
-    return folded_ == other.folded_ && age_ == other.age_ && dob_ == other.dob_;
+    return folded_ == other.folded_ && dob_ == other.dob_;
 }
 
 std::string PersonKey::toString() const {
+    if (age_ == kUnknownAge) return name_ + ", " + dob_;
     return name_ + ", " + std::to_string(age_) + ", " + dob_;
 }
 
@@ -43,8 +44,7 @@ std::size_t PersonKeyHash::operator()(const PersonKey& key) const {
         h *= 1099511628211ull;
     };
     mix(key.folded());
-    mix(std::to_string(key.age()));
-    mix(key.dob());
+    mix(key.dob());   // the age is left out on purpose: it changes every year
     return static_cast<std::size_t>(h);
 }
 

@@ -73,6 +73,27 @@ public:
         return chain.back().value;
     }
 
+    // The key as it is stored in the table, for a key that compares equal to
+    // it (nullptr if absent). Equal keys can still differ in fields that ==
+    // ignores, such as a person's age.
+    const Key* storedKey(const Key& key) const {
+        for (const Slot& s : buckets_[indexFor(key)])
+            if (s.key == key) return &s.key;
+        return nullptr;
+    }
+
+    // Replaces the stored key with an equal key that has newer details (for
+    // example the same person a year older). Equal keys hash the same, so the
+    // entry stays in its bucket. Returns false if the key is not there.
+    bool refreshKey(const Key& key) {
+        for (Slot& s : buckets_[indexFor(key)])
+            if (s.key == key) {
+                s.key = key;
+                return true;
+            }
+        return false;
+    }
+
     // Removes key. Returns false if it was not there.
     bool erase(const Key& key) {
         auto& chain = buckets_[indexFor(key)];

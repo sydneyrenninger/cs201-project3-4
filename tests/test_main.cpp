@@ -106,6 +106,10 @@ void testPersonKey() {
     CHECK(range.first < a && a < range.second);
     CHECK(!(PersonKey("Samuel Price", 69, "1957-12-24") < range.first));
     CHECK(PersonKey("Sarah", 1, "2000-01-01") < range.first || range.second < PersonKey("Sarah", 1, "2000-01-01"));
+    // The age is not part of the key: the same person a year older is equal.
+    PersonKey older("Sam Lee", 35, "1992-02-14");
+    CHECK(a == older && !(a < older) && !(older < a));
+    CHECK(PersonKey("Sam Lee", PersonKey::kUnknownAge, "1992-02-14").toString() == "Sam Lee, 1992-02-14");
 }
 
 void testDoctorShifts() {
@@ -262,6 +266,42 @@ void testPersonKeyHash() {
     table.getOrInsert(a).push(Visit{"2026-11-16", "", "x", "y", "", -1, -1, ""});
     CHECK(table.find(b) != nullptr);   // found with different capitalisation
     CHECK(table.find(c) == nullptr);
+    // A birthday does not change the hash, so the history is still found.
+    PersonKey older("Sam Lee", 35, "1992-02-14");
+    CHECK(h(older) == h(a) && table.find(older) != nullptr);
+    CHECK(table.storedKey(older) && table.storedKey(older)->age() == 34);
+    CHECK(table.refreshKey(older) && table.storedKey(a)->age() == 35);
+    CHECK(table.size() == 1);
+}
+
+// A patient whose history was recorded at age 33 comes back at 34 (they had
+// a birthday). The hash lookup must still find their earlier visits, the
+// visit must go onto the same stack, and the stored age must be updated.
+void testReturningAfterBirthday() {
+    std::vector<std::unique_ptr<Doctor>> doctors;
+    doctors.push_back(doc("Patel", 9, 0, 0));
+    std::vector<std::unique_ptr<Patient>> patients;
+    patients.push_back(std::unique_ptr<Patient>(
+        new Patient("Sam Lee", 34, "1992-02-14", 4, "Allergic rash", 0, 8, DeclineRate::Stable)));
+    std::vector<HistoryRecord> history;
+    history.push_back({PersonKey("Sam Lee", 33, "1992-02-14"),
+                       Visit{"2025-12-01", "09:00", "Bee sting", "Antihistamine", "Okafor", -1, -1, ""}});
+    Hospital h(std::move(doctors), std::move(patients), 0, std::move(history));
+    CHECK(h.patients()[0]->isReturning());   // found despite the new age
+    h.advance(20);
+    CHECK(h.finished());
+    CHECK(h.history().size() == 1);          // one person, not two
+    const VisitStack* stack = h.history().find(PersonKey("Sam Lee", 34, "1992-02-14"));
+    CHECK(stack && stack->size() == 2);
+    const PersonKey* stored = h.history().storedKey(PersonKey("Sam Lee", 0, "1992-02-14"));
+    CHECK(stored && stored->age() == 34);    // the card shows the current age
+    // Lookups work with or without an age, and with the old age.
+    for (const char* q : {"Sam Lee, 1992-02-14", "sam lee, 34, 1992-02-14", "Sam Lee, 33, 1992-02-14"}) {
+        LookupResult r = h.lookup(q);
+        CHECK(r.exact && r.histories.size() == 1 && r.histories[0].key.age() == 34);
+    }
+    LookupResult byPrefix = h.lookup("Sam");
+    CHECK(byPrefix.histories.size() == 1 && byPrefix.histories[0].key.age() == 34);   // index refreshed
 }
 
 void testStack() {
@@ -446,7 +486,8 @@ void testDeterioration() {
     patients.push_back(pat("A", 4, 0, 100, DeclineRate::Fast));
     patients.push_back(pat("B", 5, 3, 100, DeclineRate::Stable));
     patients.push_back(pat("SlowOne", 3, 0, 100, DeclineRate::Slow));
-    patients.push_back(pat("Steady", 2, 0, 1, DeclineRate::Stable));   // stable: the 1-tick limit is ignored
+    patients.push_back(pat("Steady", 2, 0, 1000, DeclineRate::Stable));   // stable: never gets worse
+    patients.push_back(pat("StableLimit", 1, 0, 6, DeclineRate::Stable));  // ...but still has a time limit
     Hospital h(std::move(doctors), std::move(patients), 0);
     const Patient& a = *h.patients()[0];
 
@@ -456,23 +497,29 @@ void testDeterioration() {
     h.advance(2);
     CHECK(a.condition() == 7);   // 4 -> 5 -> 6 -> 7
     auto waiting = h.waitingInPriorityOrder();
-    CHECK(waiting.size() == 4);   // stale entries never show up twice
+    CHECK(waiting.size() == 5);   // stale entries never show up twice
     CHECK(waiting.size() >= 2 && waiting[0]->name() == "A" && waiting[1]->name() == "B");
 
     h.advance(1);   // tick 4: slow decliner's first hour
     const Patient* slow = nullptr;
     const Patient* steady = nullptr;
+    const Patient* stableLimit = nullptr;
     for (const auto& p : h.patients()) {
         if (p->name() == "SlowOne") slow = p.get();
         if (p->name() == "Steady") steady = p.get();
+        if (p->name() == "StableLimit") stableLimit = p.get();
     }
+    CHECK(stableLimit && stableLimit->condition() == 1);   // stable: no gradual decline
     CHECK(slow && slow->condition() == 4);
     h.advance(4);
     CHECK(slow && slow->condition() == 5);
     CHECK(a.condition() == Patient::kCritical && a.wentCritical());   // capped at 10
     h.advance(20);
     CHECK(steady && steady->condition() == 2 && !steady->wentCritical());
-    CHECK(steady && steady->ticksUntilCritical(h.tick()) == -1);
+    CHECK(steady && steady->ticksUntilCritical(h.tick()) > 0);
+    // The Project 3 rule applies to everyone: past the 6-tick limit -> level 10.
+    CHECK(stableLimit && stableLimit->condition() == Patient::kCritical && stableLimit->wentCritical());
+    CHECK(stableLimit && stableLimit->timesWorsened() == 0);
     CHECK(a.timesWorsened() == 6);
     CHECK(h.stats().deteriorations >= 8);
 }
@@ -562,6 +609,13 @@ void testHandoffAtShiftEnd() {
     CHECK(!night->onDuty() && !night->isBusy());
     CHECK(day->onDuty() && day->currentPatient() == &hurt);   // matched again right away
     CHECK(hurt.handoffs() == 1 && h.stats().handoffs == 1);
+    // Night worked 4 of their 9 ticks (treatment runs before shift changes in
+    // a tick), so 4/9 of the treatment is kept.
+    CHECK(std::abs(hurt.treatmentProgress() - 4.0 / 9.0) < 1e-9);
+    // Day (skill 8) would need 1 + 3 = 4 ticks from scratch; with 4/9 done it
+    // is 1 catch-up tick + ceil(3 * 5/9) = 2 ticks of the rest.
+    CHECK(day->ticksRemaining() == 3);
+    CHECK(h.lookup("Night, 40, 1986-01-01").message.find("off duty") != std::string::npos);
     CHECK(!h.doctorTree().contains(night->key()));
     CHECK(h.doctorTree().contains(day->key()));
 
@@ -720,6 +774,7 @@ int main() {
     try {
         testDischargeMovesToHistory();
         testReturningPatient();
+        testReturningAfterBirthday();
         testFollowUpNote();
         testSamePersonHeldBack();
         testDataLoader();

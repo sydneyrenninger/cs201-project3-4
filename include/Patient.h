@@ -6,9 +6,9 @@
 //   Fast   - one level worse every tick (15 min) of waiting
 //   Slow   - one level worse every kSlowDeclineTicks ticks (1 hour) of waiting
 //   Stable - never gets worse while waiting
-// Fast and slow patients also still have the Project 3 time limit: anyone not
-// seen within it goes straight to critical (level 10). Stable patients have
-// no time limit.
+// Every patient, whatever their rate, also keeps the Project 3 time limit:
+// anyone not seen within it goes straight to critical (level 10). For stable
+// patients that limit is the only way they can become critical.
 #pragma once
 
 #include <string>
@@ -49,10 +49,12 @@ public:
     int arrivalTick() const { return arrivalTick_; }
     int criticalLimitTicks() const { return criticalLimitTicks_; }
     DeclineRate declineRate() const { return rate_; }
-    bool hasTimeLimit() const { return rate_ != DeclineRate::Stable; }
     int timesWorsened() const { return timesWorsened_; }
     int handoffs() const { return handoffs_; }   // times a doctor's shift ended mid-treatment
     bool isReturning() const { return returning_; }   // had history from an earlier visit
+    // Fraction (0-1) of the treatment already done by doctors whose shift
+    // ended part-way through. The next doctor only does the rest.
+    double treatmentProgress() const { return treatmentProgress_; }
 
     PatientStatus status() const { return status_; }
     Doctor* doctor() const { return doctor_; }
@@ -63,7 +65,7 @@ public:
     // patient back to the queue), counting up to now while still waiting.
     int ticksWaited(int now) const;
     // Ticks left before this waiting patient hits their time limit
-    // (0 if already critical; -1 for stable patients, who have no limit).
+    // (0 if already critical or not waiting).
     int ticksUntilCritical(int now) const;
     // True if this waiting patient gets one level worse at tick now.
     bool declinesAt(int now) const;
@@ -74,7 +76,9 @@ public:
     bool worsen();          // +1 level (max 10); returns false if already critical
     void becomeCritical();  // time limit passed: straight to level 10
     void startTreatment(Doctor* doctor, int tick);
-    void returnToQueue(int tick);   // treatment interrupted by the end of a shift
+    // Treatment interrupted by the end of a shift: back to the waiting room,
+    // keeping the fraction of the treatment that was already done.
+    void returnToQueue(int tick, double fractionDone);
     void discharge(int tick);
 
 private:
@@ -91,6 +95,7 @@ private:
     bool returning_ = false;
     int timesWorsened_ = 0;
     int handoffs_ = 0;
+    double treatmentProgress_ = 0.0;
     Doctor* doctor_ = nullptr;
     int admitTick_ = -1;
     int waitStartTick_ = -1;     // start of the current waiting stretch

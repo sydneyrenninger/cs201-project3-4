@@ -32,7 +32,7 @@ void printWaiting(const Hospital& h) {
                   << std::setw(6) << toString(p->declineRate()) << ")  " << std::left << std::setw(18) << p->name()
                   << std::right << " waited " << std::setw(7) << simtime::formatDuration(p->ticksWaited(h.tick()));
         if (p->isCritical()) std::cout << "  CRITICAL";
-        else if (p->hasTimeLimit())
+        else
             std::cout << "  critical in " << simtime::formatDuration(p->ticksUntilCritical(h.tick()));
         std::cout << "  (" << p->ailment() << ")" << (p->isReturning() ? " [returning]" : "") << '\n';
     }
@@ -129,8 +129,8 @@ void printHelp() {
                  "  d                show doctors\n"
                  "  t                show the shift schedule (queue, end heap, available pool)\n"
                  "  s                show statistics\n"
-                 "  f <query>        look up: a name prefix, or name, age, YYYY-MM-DD (shows history)\n"
-                 "  u <key> ; <note> add a follow-up, e.g.  u Sam Lee, 34, 1992-02-14 ; cast removed\n"
+                 "  f <query>        look up: a name prefix, or name, YYYY-MM-DD (shows history)\n"
+                 "  u <key> ; <note> add a follow-up, e.g.  u Sam Lee, 1992-02-14 ; cast removed\n"
                  "  h                help\n"
                  "  q                quit\n";
 }
@@ -214,7 +214,7 @@ int main(int argc, char* argv[]) {
             std::size_t semi = rest.find(';');
             std::string message;
             if (semi == std::string::npos) {
-                message = "Use: u name, age, YYYY-MM-DD ; note";
+                message = "Use: u name, YYYY-MM-DD ; note";
             } else {
                 h.addFollowUp(rest.substr(0, semi), rest.substr(semi + 1), &message);
                 printNewLogLines(h);

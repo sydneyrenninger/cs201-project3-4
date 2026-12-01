@@ -51,7 +51,6 @@ int Patient::ticksWaited(int now) const {
 }
 
 int Patient::ticksUntilCritical(int now) const {
-    if (!hasTimeLimit()) return -1;
     if (isCritical() || status_ != PatientStatus::Waiting) return 0;
     return std::max(0, criticalLimitTicks_ - ticksWaited(now));
 }
@@ -96,7 +95,8 @@ void Patient::startTreatment(Doctor* doctor, int tick) {
     treatmentStartTick_ = tick;
 }
 
-void Patient::returnToQueue(int tick) {
+void Patient::returnToQueue(int tick, double fractionDone) {
+    treatmentProgress_ = std::max(0.0, std::min(1.0, fractionDone));
     status_ = PatientStatus::Waiting;
     doctor_ = nullptr;
     waitStartTick_ = tick;

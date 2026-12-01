@@ -7,7 +7,7 @@
 //
 //   ./generate_data [seed] [doctors] [patients] [days] [out_dir]
 //
-// Defaults: seed 201, 16 doctors, 400 patients, 3 days, out_dir data. Writes
+// Defaults: seed 201, 19 doctors, 400 patients, 3 days, out_dir data. Writes
 // <out_dir>/doctors_large.csv, <out_dir>/patients_large.csv and
 // <out_dir>/history_large.csv. The same seed always produces the same files,
 // so results can be reproduced.
@@ -153,7 +153,7 @@ struct Patient {
 
 int main(int argc, char* argv[]) {
     const unsigned seed = argc > 1 ? static_cast<unsigned>(std::atoi(argv[1])) : 201u;
-    const int doctorCount = argc > 2 ? std::atoi(argv[2]) : 16;
+    const int doctorCount = argc > 2 ? std::atoi(argv[2]) : 19;
     const int patientCount = argc > 3 ? std::atoi(argv[3]) : 400;
     const int days = argc > 4 ? std::atoi(argv[4]) : 3;
     const std::string outDir = argc > 5 ? argv[5] : "data";

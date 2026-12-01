@@ -108,6 +108,10 @@ public:
     static constexpr int kBTreeDegree = 3;
     using PatientTree = BTree<PersonKey, Patient*, kBTreeDegree>;
     using DoctorTree = BTree<PersonKey, Doctor*, kBTreeDegree>;
+    // Sorted index of every key in the history table (the value is unused).
+    // A hash table has no order, so name-prefix lookups range-search this
+    // index and then do one hash lookup per match.
+    using HistoryIndex = BTree<PersonKey, bool, kBTreeDegree>;
 
     static constexpr int kDefaultStartTick = 6 * simtime::kTicksPerHour;   // Day 1, 06:00
     static constexpr std::size_t kMaxLogLines = 500;
@@ -154,6 +158,7 @@ public:
     const PatientTree& patientTree() const { return patientTree_; }
     const DoctorTree& doctorTree() const { return doctorTree_; }
     const HistoryTable& history() const { return history_; }
+    const HistoryIndex& historyIndex() const { return historyIndex_; }
     const ShiftScheduler& scheduler() const { return scheduler_; }
 
     // "name, age, YYYY-MM-DD" -> key. Returns false and sets *error if malformed.
@@ -198,6 +203,7 @@ private:
     ShiftScheduler scheduler_;
 
     HistoryTable history_;          // PersonKey -> stack of visits
+    HistoryIndex historyIndex_;     // the same keys, sorted (for prefix search)
     std::size_t visitCount_ = 0;
 
     int deteriorations_ = 0;

@@ -1,7 +1,10 @@
 # UML Class Diagram (Project 4)
 
-GitHub renders the diagram below automatically. (`+` public, `-` private, `$` static.)
+GitHub renders the diagram below automatically. (`+` public, `-` private; static members are underlined.)
 A picture of the same diagram, for viewers that do not render Mermaid, is in [docs/UML.png](docs/UML.png) and [docs/UML.pdf](docs/UML.pdf).
+The same diagram split into three readable parts (engine, data structures, people/GUI) is in
+[docs/UML_part1.pdf](docs/UML_part1.pdf), [docs/UML_part2.pdf](docs/UML_part2.pdf) and [docs/UML_part3.pdf](docs/UML_part3.pdf), and in `Report.pdf`.
+A one-page overview with class names and relationships only is in [docs/UML_overview.pdf](docs/UML_overview.pdf).
 
 Classes and members that are new in Project 4 are marked **(P4)** in the notes under the diagram.
 
@@ -10,6 +13,7 @@ classDiagram
     direction LR
 
     class PersonKey {
+        +int kUnknownAge = -1$
         -string name_
         -string folded_
         -int age_
@@ -21,7 +25,7 @@ classDiagram
         +operator<(other) bool
         +operator==(other) bool
         +toString() string
-        +prefixRange(prefix)$ pair~PersonKey,PersonKey~
+        +prefixRange(prefix)$ pair#lt;PersonKey, PersonKey#gt;
     }
 
     class PersonKeyHash {
@@ -37,7 +41,7 @@ classDiagram
     }
 
     class Patient {
-        +kSlowDeclineTicks$ int = 4
+        +int kSlowDeclineTicks = 4$
         -int condition_
         -int initialCondition_
         -int worstCondition_
@@ -48,10 +52,11 @@ classDiagram
         -bool returning_
         -int timesWorsened_
         -int handoffs_
+        -double treatmentProgress_
         -int waitStartTick_
         -int waitedBefore_
         +declineRate() DeclineRate
-        +hasTimeLimit() bool
+        +treatmentProgress() double
         +ticksWaited(now) int
         +ticksUntilCritical(now) int
         +declinesAt(now) bool
@@ -59,7 +64,7 @@ classDiagram
         +worsen() bool
         +becomeCritical()
         +startTreatment(doctor, tick)
-        +returnToQueue(tick)
+        +returnToQueue(tick, fractionDone)
         +discharge(tick)
     }
 
@@ -85,6 +90,8 @@ classDiagram
         -bool onDuty_
         -Patient* patient_
         -int ticksRemaining_
+        -int ticksTotal_
+        -double startProgress_
         -int handoffs_
         +skill() int
         +isOnShift(minuteOfDay) bool
@@ -95,6 +102,7 @@ classDiagram
         +beginTreatment(patient, ticks)
         +advanceTreatment() Patient*
         +stopTreatment() Patient*
+        +fractionDone() double
     }
 
     class BTree~Key, Value, T~ {
@@ -134,12 +142,14 @@ classDiagram
     }
 
     class HashTable~Key, Value, Hash~ {
-        +kMaxLoadFactor$ double = 0.75
+        +double kMaxLoadFactor = 0.75$
         -vector~vector~Slot~~ buckets_
         -size_t size_
         +find(key, compared) Value*
         +insert(key, value) bool
         +getOrInsert(key) Value&
+        +storedKey(key) Key*
+        +refreshKey(key) bool
         +erase(key) bool
         +forEach(fn)
         +loadFactor() double
@@ -205,16 +215,17 @@ classDiagram
     }
 
     class Hospital {
-        +kBTreeDegree$ int = 3
+        +int kBTreeDegree = 3$
         -vector~unique_ptr~Doctor~~ doctors_
         -vector~unique_ptr~Patient~~ patients_
         -vector~Patient*~ heldBack_
-        -BTree~PersonKey, Patient*, 3~ patientTree_
-        -BTree~PersonKey, Doctor*, 3~ doctorTree_
+        -BTree#lt;PersonKey, Patient*, 3#gt; patientTree_
+        -BTree#lt;PersonKey, Doctor*, 3#gt; doctorTree_
         -priority_queue~TriageEntry~ triage_
         -priority_queue~Doctor*~ available_
         -ShiftScheduler scheduler_
-        -HashTable~PersonKey, Stack~Visit~~ history_
+        -HashTable#lt;PersonKey, Stack#lt;Visit#gt;#gt; history_
+        -BTree#lt;PersonKey, bool, 3#gt; historyIndex_
         -deque~string~ log_
         -int tick_
         +fromFiles(doctors, patients, history)$ unique_ptr~Hospital~
@@ -270,10 +281,14 @@ classDiagram
 
     class HospitalGui {
         -Hospital& hospital_
+        -float scale_
         -sf::RenderWindow window_
+        -sf::View canvas_
         -Tab tab_
         -LookupResult lookup_
         +run() int
+        -setScale(scale)
+        -toCanvas(px, py) Vector2f
         -drawWaiting()
         -drawDoctors()
         -drawLog()
@@ -281,6 +296,7 @@ classDiagram
         -drawHistoryCard(match, x, y, w)
         -drawTreeView(area)
         -drawShifts(area)
+        -clickRow(x, y)
         -beginClip(box)
         -endClip()
     }
@@ -295,7 +311,7 @@ classDiagram
 
     class simtime {
         <<namespace>>
-        +kMinutesPerTick$ int = 15
+        +int kMinutesPerTick = 15$
         +formatClock(tick)$ string
         +formatDate(tick)$ string
         +parseDate(text)$ int
@@ -318,7 +334,7 @@ classDiagram
     ShiftEvent --> Doctor
     Hospital *-- "many" Patient : owns
     Hospital *-- "many" Doctor : owns
-    Hospital *-- "2" BTree : patientTree_, doctorTree_
+    Hospital *-- "3" BTree : patientTree_, doctorTree_, historyIndex_
     Hospital *-- HashTable : history_
     Hospital *-- ShiftScheduler : scheduler_
     Hospital *-- TriageEntry : triage_
@@ -336,6 +352,12 @@ classDiagram
 **New in Project 4:** `BTree::remove` and its helpers (`removeFrom`, `merge`, `borrowFromLeft`,
 `borrowFromRight`) and `DeleteStats`; `HashTable`, `Stack`, `Visit`, `HistoryRecord`,
 `HistoryMatch`, `PersonKeyHash`; `ShiftScheduler` and `ShiftEvent`; `DeclineRate` and the
-deterioration members of `Patient`; `onDuty`/`stopTreatment` in `Doctor`; the persistent
-`available_` pool, `history_` and `scheduler_` in `Hospital`; the history cards and Shifts
-tab in `HospitalGui`.
+deterioration and handoff-progress members of `Patient`; `onDuty`, `stopTreatment` and
+`fractionDone` in `Doctor`; the persistent `available_` pool, `history_`, `historyIndex_` and
+`scheduler_` in `Hospital`; the history cards, Shifts tab and click-to-look-up in `HospitalGui`.
+
+**Changed after grading feedback:** `PersonKey` identity is now name + date of birth (the age is
+kept for display only and is not part of `==`, `<` or the hash, so a patient who comes back
+after a birthday still finds their history); `kUnknownAge` for lookups typed without an age;
+`HashTable::storedKey` and `refreshKey` so the stored copy of a key can pick up the new age;
+`scale_`, `canvas_`, `setScale` and `toCanvas` in `HospitalGui` for the zoomable window.

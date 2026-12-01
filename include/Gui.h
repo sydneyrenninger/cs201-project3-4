@@ -15,7 +15,12 @@
 //
 // Controls: Space/N = next tick, H = +1 hour, A = auto-play, F = search box,
 //           Up/Down = faster/slower auto-play, Tab = next tab,
-//           mouse wheel = scroll a panel.
+//           click a patient or doctor = look them up, mouse wheel = scroll a panel,
+//           + / - = zoom the whole window in or out, 0 = fit the screen.
+//
+// Zoom: everything is laid out on a fixed 1320 x 720 canvas, and the window
+// shows that canvas scaled to fit the screen (or to --scale N). Text is
+// rendered at the scaled size, so it stays sharp instead of being stretched.
 // Works with SFML 2.5+ and SFML 3.x.
 #pragma once
 
@@ -29,7 +34,8 @@
 
 class HospitalGui {
 public:
-    explicit HospitalGui(Hospital& hospital);
+    // scale 0 picks the largest zoom that fits the screen (between 1 and 2).
+    explicit HospitalGui(Hospital& hospital, float scale = 0.f);
 
     // Opens the window and runs until it is closed. Returns a process exit code.
     int run();
@@ -47,7 +53,10 @@ private:
     void handleKey(sf::Keyboard::Key key);
     void handleText(std::uint32_t unicode);
     void handleClick(float x, float y);
+    void clickRow(float x, float y);   // look up the clicked patient/doctor
     void handleWheel(float x, float y, float delta);
+    void setScale(float scale);                        // resizes the window, keeps the layout
+    sf::Vector2f toCanvas(float px, float py) const;   // window pixels -> layout coordinates
     void advance(int ticks);
     void runLookup();
     void refreshLookup();   // re-runs the last search so it shows the current tick
@@ -85,7 +94,10 @@ private:
     bool isHighlighted(const PersonKey& key) const;
 
     Hospital& hospital_;
+    float scale_;          // window pixels per layout unit (declared before window_)
+    float fitScale_;       // the zoom that fits the screen, for the 0 key
     sf::RenderWindow window_;
+    sf::View canvas_;      // the fixed 1320 x 720 layout, stretched over the window
     sf::Font font_;
     std::string fontPath_;
 

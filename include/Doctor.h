@@ -38,7 +38,8 @@ public:
     int patientsSeen() const { return patientsSeen_; }
 
     // How many ticks this doctor needs for a patient: sicker patients take
-    // longer and more skilled doctors work faster.
+    // longer and more skilled doctors work faster. If an earlier doctor had
+    // already done part of the treatment, only the rest is counted.
     int treatmentTicksFor(const Patient& patient) const;
 
     void beginTreatment(Patient* patient, int ticks);
@@ -48,6 +49,9 @@ public:
     // Ends the current treatment early (shift over). Returns the patient, who
     // has not been discharged and must go back to triage.
     Patient* stopTreatment();
+    // Fraction of the current treatment that is done (0 if not treating).
+    // Counts the work an earlier doctor did before a handoff.
+    double fractionDone() const;
     int handoffs() const { return handoffs_; }
 
 private:
@@ -57,6 +61,8 @@ private:
 
     Patient* patient_ = nullptr;
     int ticksRemaining_ = 0;
+    int ticksTotal_ = 0;           // length of the current treatment
+    double startProgress_ = 0.0;   // patient's progress when this treatment began
     int patientsSeen_ = 0;
     int handoffs_ = 0;
     bool onDuty_ = false;

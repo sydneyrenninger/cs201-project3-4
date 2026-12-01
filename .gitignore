@@ -11,6 +11,7 @@ generate_data
 # Course handouts (not our work)
 *.pdf
 !docs/UML.pdf
+!docs/UML_part*.pdf
 !docs/Project3_Report.pdf
 !Report.pdf
 

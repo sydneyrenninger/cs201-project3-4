@@ -52,6 +52,7 @@ Hospital::Hospital(std::vector<std::unique_ptr<Doctor>> doctors, std::vector<std
     });
     for (HistoryRecord& r : history) {
         history_.getOrInsert(r.key).push(std::move(r.visit));
+        historyIndex_.insert(r.key, true);
         ++visitCount_;
     }
 
@@ -126,7 +127,20 @@ void Hospital::recordVisit(const Patient& p, const Doctor& d) {
     v.worstLevel = p.worstCondition();
     v.treatment = treatmentFor(v.diagnosis, v.worstLevel);
 
+    // If the patient has had a birthday since their last visit, the stored key
+    // still has the old age. Name + date of birth still find the same entry (the
+    // age is not part of the key); refresh the stored copy so the history card
+    // shows the current age. The sorted index is updated with a B-Tree delete
+    // and insert.
+    if (const PersonKey* old = history_.storedKey(p.key())) {
+        if (old->age() != p.age()) {
+            history_.refreshKey(p.key());
+            historyIndex_.remove(p.key());
+            historyIndex_.insert(p.key(), true);
+        }
+    }
     VisitStack& stack = history_.getOrInsert(p.key());
+    historyIndex_.insert(p.key(), true);   // no-op if the key is already indexed
     if (!stack.empty()) {
         // Back within the follow-up window: a new entry is pushed on top that
         // points at the earlier one. The earlier entry is left as it was.
@@ -158,12 +172,15 @@ void Hospital::goOffDuty(Doctor* d) {
     d->setOnDuty(false);
     doctorTree_.remove(d->key());
     // Any entry for d still in available_ is now stale and will be skipped.
+    const double done = d->fractionDone();
     if (Patient* p = d->stopTreatment()) {
-        p->returnToQueue(tick_);
+        p->returnToQueue(tick_, done);
         pushTriage(p);
         ++handoffs_;
-        logEvent(doctorName(*d) + "'s shift ended during " + p->name() + "'s treatment. Handed back to triage at level " +
-                 std::to_string(p->condition()) + " for the next available doctor.");
+        logEvent(doctorName(*d) + "'s shift ended during " + p->name() + "'s treatment (" +
+                 std::to_string(static_cast<int>(done * 100 + 0.5)) +
+                 "% done). Handed back to triage at level " + std::to_string(p->condition()) +
+                 " for the next available doctor.");
     } else {
         logEvent(doctorName(*d) + " ended their shift. Deleted from the doctor B-Tree.");
     }
@@ -206,7 +223,7 @@ void Hospital::admit(Patient* p) {
     pushTriage(p);
     logEvent("Arrived: " + describe(*p) + ", " + toString(p->declineRate()) + " decline" +
              (p->isCritical() ? " - CRITICAL on arrival" : "") + ".");
-    // Hash lookup by name + age + date of birth: have we seen them before?
+    // Hash lookup by name + date of birth: have we seen them before?
     if (const VisitStack* stack = history_.find(p->key())) {
         if (!stack->empty()) {
             p->markReturning();
@@ -227,7 +244,7 @@ void Hospital::updateWaitingPatients() {
 
     for (Patient* p : waiting) {
         if (p->isCritical()) continue;
-        if (p->hasTimeLimit() && p->ticksWaited(tick_) >= p->criticalLimitTicks()) {
+        if (p->ticksWaited(tick_) >= p->criticalLimitTicks()) {
             p->becomeCritical();
             pushTriage(p);   // the old entry is now stale and will be skipped
             logEvent("CRITICAL: " + p->name() + " was not seen within " +
@@ -363,8 +380,14 @@ bool Hospital::parseKey(const std::string& text, PersonKey* key, std::string* er
     std::stringstream ss(text);
     std::string part;
     while (std::getline(ss, part, ',')) parts.push_back(trim(part));
+    // "name, YYYY-MM-DD" or "name, age, YYYY-MM-DD". The age is optional and
+    // is not used to match: the key is name + date of birth.
+    if (parts.size() == 2 && !parts[0].empty() && !parts[1].empty()) {
+        *key = PersonKey(parts[0], PersonKey::kUnknownAge, parts[1]);
+        return true;
+    }
     if (parts.size() != 3 || parts[0].empty()) {
-        if (error) *error = "Use: name, age, YYYY-MM-DD";
+        if (error) *error = "Use: name, YYYY-MM-DD (or name, age, YYYY-MM-DD)";
         return false;
     }
     int age = 0;
@@ -389,7 +412,7 @@ LookupResult Hospital::lookup(const std::string& rawQuery) const {
     else if (lower.rfind("dr ", 0) == 0) query = trim(query.substr(3));
 
     if (query.empty()) {
-        r.message = "Type a name, or: name, age, YYYY-MM-DD";
+        r.message = "Type a name, or: name, YYYY-MM-DD";
         return r;
     }
 
@@ -400,14 +423,11 @@ LookupResult Hospital::lookup(const std::string& rawQuery) const {
                                  [&](const PersonKey&, Patient* p) { r.patients.push_back(p); });
         doctorTree_.rangeSearch(range.first, range.second,
                                 [&](const PersonKey&, Doctor* d) { r.doctors.push_back(d); });
-        // ...and, since a hash table has no order, a scan of every history key.
-        // (Fine for a few hundred patients; the exact form below is O(1).)
-        const std::string prefix = toLower(query);
-        history_.forEach([&](const PersonKey& k, const VisitStack& visits) {
-            if (k.folded().compare(0, prefix.size(), prefix) == 0) r.histories.push_back({k, &visits});
+        // ...and over the sorted history index (a hash table has no order),
+        // then one O(1) hash lookup per matching key. Results come out sorted.
+        historyIndex_.rangeSearch(range.first, range.second, [&](const PersonKey& k, bool) {
+            if (const VisitStack* visits = history_.find(k)) r.histories.push_back({k, visits});
         });
-        std::sort(r.histories.begin(), r.histories.end(),
-                  [](const HistoryMatch& a, const HistoryMatch& b) { return a.key < b.key; });
         r.ok = true;
         r.message = std::to_string(r.patients.size() + r.doctors.size()) + " in the hospital, " +
                     std::to_string(r.histories.size()) + " with history, for \"" + query + "\"";
@@ -422,8 +442,26 @@ LookupResult Hospital::lookup(const std::string& rawQuery) const {
     r.ok = true;
     if (Patient* const* p = patientTree_.search(key, &r.patientNodesVisited)) r.patients.push_back(*p);
     if (Doctor* const* d = doctorTree_.search(key, &r.doctorNodesVisited)) r.doctors.push_back(*d);
-    if (const VisitStack* visits = history_.find(key, &r.historyKeysCompared)) r.histories.push_back({key, visits});
-    if (r.patients.empty() && r.doctors.empty() && r.histories.empty())
+    if (const VisitStack* visits = history_.find(key, &r.historyKeysCompared)) {
+        // Show the key as stored (with the person's recorded age), not as typed.
+        const PersonKey* stored = history_.storedKey(key);
+        r.histories.push_back({stored ? *stored : key, visits});
+    }
+    // Use the stored details in messages too (the query may have no age).
+    if (!r.patients.empty()) key = r.patients.front()->key();
+    else if (!r.doctors.empty()) key = r.doctors.front()->key();
+    else if (!r.histories.empty()) key = r.histories.front().key;
+    else
+        for (const auto& d : doctors_)
+            if (d->key() == key) key = d->key();
+    // Off-duty doctors are not in the doctor B-Tree; say so instead of "not found".
+    bool offDutyDoctor = false;
+    if (r.doctors.empty())
+        for (const auto& d : doctors_)
+            if (d->key() == key) offDutyDoctor = true;
+    if (offDutyDoctor && r.patients.empty() && r.histories.empty())
+        r.message = "Dr. " + key.name() + " is off duty (not in the doctor B-Tree).";
+    else if (r.patients.empty() && r.doctors.empty() && r.histories.empty())
         r.message = "Not found: " + key.toString();
     else if (r.patients.empty() && r.doctors.empty())
         r.message = "Not in the hospital now; history found.";
@@ -448,6 +486,7 @@ bool Hospital::addFollowUp(const std::string& keyText, const std::string& note, 
         if (message) *message = "No history for " + key.toString();
         return false;
     }
+    if (const PersonKey* stored = history_.storedKey(key)) key = *stored;   // fill in the age
     const Visit& last = stack->peek();
     Visit v;
     v.date = simtime::formatDate(tick_);

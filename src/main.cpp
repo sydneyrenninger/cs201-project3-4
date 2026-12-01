@@ -3,15 +3,33 @@
 //
 //   ./hospital                                    data/doctors.csv, data/patients.csv, data/history.csv
 //   ./hospital doctors.csv patients.csv [history.csv]   other data files (history is optional)
+//   ./hospital --scale 1.5 ...                    open at a fixed zoom (default: fit the screen)
 #include <iostream>
+#include <string>
+#include <vector>
 
 #include "Gui.h"
 #include "Hospital.h"
 
 int main(int argc, char* argv[]) {
-    std::string doctorsCsv = argc > 1 ? argv[1] : "data/doctors.csv";
-    std::string patientsCsv = argc > 2 ? argv[2] : "data/patients.csv";
-    std::string historyCsv = argc > 3 ? argv[3] : (argc > 1 ? "" : "data/history.csv");
+    float scale = 0.f;   // 0 = fit the screen
+    std::vector<std::string> files;
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--scale" && i + 1 < argc) {
+            try {
+                scale = std::stof(argv[++i]);
+            } catch (const std::exception&) {
+                std::cerr << "--scale needs a number, e.g. --scale 1.5\n";
+                return 1;
+            }
+        } else {
+            files.push_back(arg);
+        }
+    }
+    std::string doctorsCsv = files.size() > 0 ? files[0] : "data/doctors.csv";
+    std::string patientsCsv = files.size() > 1 ? files[1] : "data/patients.csv";
+    std::string historyCsv = files.size() > 2 ? files[2] : (!files.empty() ? "" : "data/history.csv");
 
     std::unique_ptr<Hospital> hospital;
     try {
@@ -21,6 +39,6 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    HospitalGui gui(*hospital);
+    HospitalGui gui(*hospital, scale);
     return gui.run();
 }
